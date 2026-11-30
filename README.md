@@ -1,5 +1,32 @@
 # Azure DocumentDB portal UX prototype
 
+## Cluster Playground: first interactive mockup
+
+Open [Cluster Playground](features/cluster-playground/mockup.html) directly in a modern browser, or use the new **Cluster Playground** link in the existing Overview menu. No installation, build, server or database is required. The existing Overview experience is otherwise unchanged.
+
+- Use **dummy credentials only**. Any nonempty username/password works with the Success demo outcome. Inputs clear immediately on submission; no actual database connection is made.
+- Explore all 24 synthetic databases, filter names, expand databases to load collections, and select database/collection metadata and statistics.
+- The desktop explorer is fixed-width with independent vertical scrolling. Narrow screens stack explorer and workspace.
+- The connection prompt opens over a blurred preview of Database Explorer and the "Your cluster, ready to explore" workspace. Only synthetic sample data appears behind blur; resource navigation remains available. **Prototype controls** retains inline authentication as an alternative.
+- Choose rejected credentials, network failure, no accessible databases, partial statistics, or denied collection listing; then Connect or Refresh. To recover from a denied collection listing, select Success and use its Retry action.
+- Try Refresh, Disconnect, Expire session, Lose connection, Cancel connection and Not now. Refresh failure preserves timestamped previous results; invalidation clears them.
+- Demo sessions expire after 5 minutes idle or 15 minutes total. Leaving for Overview ends the session; browser Back requires reconnecting. These are comparison defaults, not approved production policy.
+- All data, counts, permissions and operations are synthetic. Database size and index statistics are not validated service/API claims.
+- This is native HTML/CSS/JavaScript with Fluent UI v9-inspired styling, **not actual Fluent React v9 components**. Querying, shell, writes and credential-bearing clipboard actions are deliberately deferred.
+
+### Exploration and specifications
+
+Installed OpenSpec **2.0.0** uses the standard change/delta-spec layout rather than the initially proposed `openspec/features/` structure. No agent integrations were initialized. The Cluster Playground prototype baseline was archived at the user's request on 2026-12-01; its requirements are now in the canonical specs.
+
+- [Feature inventory](openspec/feature-inventory.md)
+- [Archived Cluster Playground proposal](openspec/changes/archive/2026-12-01-cluster-playground/proposal.md)
+- [Requirements](openspec/specs/cluster-playground/spec.md)
+- [UX design and open questions](openspec/changes/archive/2026-12-01-cluster-playground/design.md)
+- [Security boundaries](openspec/changes/archive/2026-12-01-cluster-playground/security.md)
+- [Prototype decision log](openspec/changes/archive/2026-12-01-cluster-playground/decisions.md)
+
+Archiving this prototype does not constitute production architecture or security approval. Validate the specs with `openspec validate --all --strict --no-interactive`. The browser cannot directly establish a MongoDB wire-protocol connection; production requires a separately approved authenticated broker/driver, TLS, networking, server-side authorization and bounded volatile credential retention if strictly necessary. This static mockup cannot guarantee browser memory zeroization, password-manager behavior, cache policy or server cleanup.
+
 ## Cluster Overview: first design pass
 
 Open [the interactive mockup](features/cluster-overview/mockup.html) directly in a modern browser. No installation, server, build, external assets, or database is needed.

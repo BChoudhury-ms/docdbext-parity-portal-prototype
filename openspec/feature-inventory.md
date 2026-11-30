@@ -1,0 +1,20 @@
+# Extension-to-portal feature inventory
+
+Evidence: the supplied `cluster-dashboard.png` and `cluster-overview.png` screenshots. Only the dashboard screenshot describes extension functionality. Expanded menus, dialogs, commands, and collection drill-down are not visible; their behavior remains unverified.
+
+| Capability | Visible extension evidence / purpose | Proposed portal treatment | Database authentication / limitations | Status |
+| --- | --- | --- | --- | --- |
+| Cluster Playground | Name and database/collection explorer are user requirements, not a visible extension blade | Separate resource-menu blade with fixed-width database navigation and a workspace | Explicit native database login; runtime-only session; browser cannot directly use a MongoDB driver connection | Prototype baseline archived; production work remains open |
+| Database inventory | Database rows, ascending name sort, filter input, and per-database statistics | Complete permission-aware list, filter, selection, nested collections | Database access required; production pagination and permissions need validation. Screenshot lists only 20 databases and explicitly omits 19 | Inventory and filter prototyped; collection expansion is a proposed adaptation |
+| Summary statistics | Storage used >= 54.93 GB, documents 71.7M, databases / collections 20 / 58, indexes / size 159 / 2.86 GB | Summary of the connection's accessible scope, not unqualified cluster totals | Data-plane commands and aggregation support need validation; preserve lower-bound qualifiers when returned; unavailable is not zero | Synthetic complete-scope summary prototyped |
+| Database statistics | Size on disk, data, index size, collection count, document count | Selected database summary and collection table | Exact semantics, units and role permissions unverified; prototype storage is explicitly synthetic, not a claim that data size equals size on disk | Subset prototyped |
+| Connection status and details | Connected, 305 ms, version 8.0.26, uptime, Show details | Persistent status and reconnect/disconnect; explore details later | Source and latency definition unknown; uptime is not an SLA. Details menu contents are not shown | Status prototyped; details deferred |
+| Refresh | Visible Refresh command | Refresh scoped inventory/statistics; retain last successful results on a transient refresh failure | Requires active session; reauthenticate on authentication invalidation; distinguish stale data from confirmed connection health | Prototyped |
+| New Database | Visible New Database action | Future portal creation flow with permission and validation feedback | Write permission required; dialog fields and create semantics not shown | Deferred; no write operations |
+| Open Shell | Visible Open Shell action | Explore portal-compatible shell/editor separately | Execution service, network path, permissions, credential lifecycle and destructive actions require design | Deferred; shell behavior not inferred |
+| Copy Connection String | Visible toolbar action | Explore password-free connection settings rather than copying secrets | Never synthesize a credential-bearing URI from retained passwords; exact extension clipboard output is not visible | Deferred |
+| Feedback / overflow | Give Feedback and an unlabeled overflow control | Reuse portal feedback; inspect overflow evidence before proposing its actions | No database password needed for feedback; diagnostics must exclude secrets | Deferred |
+
+For all future database-authenticated features, require an explicit credential prompt, no persistent secret storage, bounded volatile session state, invalidation handling and fresh credentials for reconnect. Specific command requirements will be documented only when that feature is explored.
+
+The Cluster Playground prototype baseline was archived at the user's explicit request on 2026-12-01. No next feature has started or starts without explicit user confirmation. Archiving does not imply production architecture or security approval.
