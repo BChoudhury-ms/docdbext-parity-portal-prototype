@@ -21,6 +21,7 @@
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
     <symbol id="i-disconnect" viewBox="0 0 24 24"><path d="m4 4 16 16M8 8l-3 3a4 4 0 0 0 6 6l3-3M10 10l3-3a4 4 0 0 1 6 6l-2 2"/></symbol>
+    <symbol id="i-document" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5v5h5M8 12h8M8 16h6"/></symbol>
   </svg>
   <a class="skip-link" href="#blade-title">Skip to Cluster Playground</a>
   <header class="portal-bar">
@@ -61,6 +62,7 @@
       <section id="playground" aria-label="Database playground">
         <div class="playground-commandbar" role="group" aria-label="Playground actions">
           <button id="refresh" class="command" disabled><svg class="icon"><use href="#i-refresh"/></svg><span>Refresh</span></button>
+          <button id="cluster-terminal" class="command" disabled><svg class="icon"><use href="#i-play"/></svg>Cluster terminal</button>
           <button id="connect" class="command" hidden><svg class="icon"><use href="#i-lock"/></svg>Connect</button>
           <button id="disconnect" class="command" hidden><svg class="icon"><use href="#i-disconnect"/></svg>Disconnect</button>
           <span class="connection-spacer"></span><span id="connection-badge" class="connection-badge" role="status"><span class="status-dot"></span><span id="connection-label">Not connected</span></span>
@@ -100,17 +102,57 @@
               <div id="explorer-scroll" class="explorer-scroll" tabindex="0" aria-label="Scrollable database and collection navigation"><ul id="database-list" class="database-list"></ul><p id="explorer-empty" class="explorer-empty" hidden></p></div>
               <div class="explorer-footer" id="explorer-footer">Accessible to this connection</div>
             </nav>
-            <section id="workspace-content" class="workspace-content" tabindex="-1" aria-label="Playground workspace"></section>
+            <div class="workspace-pane">
+              <div class="workspace-viewbar" role="group" aria-label="Workspace view"><span>Workspace</span><button id="terminal-toggle" class="terminal-toggle" type="button" aria-pressed="false" aria-controls="terminal-workspace" disabled>Terminal<span class="toggle-track" aria-hidden="true"></span></button></div>
+              <section id="workspace-content" class="workspace-content" tabindex="-1" aria-label="Playground workspace"></section>
+              <section id="documents-workspace" class="workspace-content documents-workspace" aria-labelledby="documents-title" hidden>
+                <div class="tool-breadcrumb"><button id="documents-back" class="text-button">Back to collection overview</button><span>/ Documents</span></div>
+                <div class="tool-heading"><div><h3 id="documents-title">Documents</h3><p id="documents-context"></p></div><span class="tool-tag">READ-ONLY SAMPLE</span></div>
+                <form id="documents-form" class="query-form" autocomplete="off" novalidate>
+                  <label for="document-filter">Find query</label>
+                  <textarea id="document-filter" rows="2" maxlength="2000" spellcheck="false" autocomplete="off" aria-describedby="filter-hint">{}</textarea>
+                  <small id="filter-hint">JSON only. Sample fields: _id, phase, seed, v. Supports scalar equality ($eq, $ne) and numeric comparisons ($gt, $gte, $lt, $lte). This is not a full MongoDB query engine.</small>
+                  <div class="tool-actions"><button id="find-documents" class="primary-button" type="submit">Find query</button><button id="refresh-documents" class="secondary-button" type="button">Refresh documents</button><button id="cancel-documents" class="secondary-button" type="button" hidden>Cancel find</button><button id="documents-terminal" class="text-button" type="button">Open collection terminal</button></div>
+                </form>
+                <div id="documents-error" class="message error" role="alert" hidden></div>
+                <div id="documents-loading" class="workspace-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span>Loading sample documents...</div>
+                <p id="documents-status" class="tool-status" role="status"></p>
+                <div class="document-controls">
+                  <div class="page-controls" role="group" aria-label="Document pagination"><button id="documents-previous" class="secondary-button">Previous</button><span id="documents-page"></span><button id="documents-next" class="secondary-button">Next</button></div>
+                  <label>Page size<select id="documents-page-size"><option>10</option><option>25</option><option selected>50</option></select></label>
+                  <label>View<select id="documents-format"><option value="table">Table</option><option value="json">JSON</option></select></label>
+                </div>
+                <div id="documents-results" class="table-scroll"></div>
+                <pre id="documents-json" class="json-output" tabindex="0" aria-label="JSON document results" hidden></pre>
+                <div id="documents-empty" class="workspace-empty" hidden><h4>No matching sample documents</h4><p>Change the filter or use {} to show all 75 sample documents in this collection.</p></div>
+                <section id="document-inspector" class="document-inspector" aria-labelledby="inspector-title" hidden><div class="list-heading"><h4 id="inspector-title">Document details</h4><button id="close-inspector" class="text-button">Close document details</button></div><pre id="document-detail" class="json-output" tabindex="0"></pre></section>
+                <p class="workspace-footnote">75 generated documents per collection, independent of dashboard counts. No editing, import, export or real reads. Query Insights performance analysis is a separate, unexplored tab in the reference.</p>
+              </section>
+              <section id="terminal-workspace" class="workspace-content terminal-workspace" aria-labelledby="terminal-title" hidden>
+                <div class="tool-breadcrumb"><button id="terminal-back" class="text-button">Back to overview</button><span>/ Terminal</span></div>
+                <div class="tool-heading"><div><h3 id="terminal-title">Terminal playground</h3><p id="terminal-context"></p></div><span class="tool-tag">SIMULATED SHELL</span></div>
+                <p class="terminal-boundary">Context selects where commands start; it does not restrict database permissions. This read-only demo never evaluates commands as JavaScript or invokes a native shell. Never enter secrets.</p>
+                <div class="terminal-toolbar"><span id="terminal-scope" class="terminal-scope"></span><button id="clear-terminal" class="secondary-button">Clear console</button></div>
+                <div class="terminal-console">
+                  <div class="terminal-welcome"><strong>DocumentDB Shell / simulated</strong><span>Cluster: docdb-commerce-demo / Native authentication (demo session)</span><span>Write your own query below, or type help for supported demo commands.</span></div>
+                  <div id="terminal-output" class="terminal-output" role="log" aria-live="polite" aria-relevant="additions" aria-label="Simulated terminal output" tabindex="0"></div>
+                  <form id="terminal-form" class="terminal-form" autocomplete="off"><span id="terminal-prompt" class="terminal-prompt" aria-hidden="true">cluster&gt;</span><label class="sr-only" for="terminal-command">Terminal query editor</label><textarea id="terminal-command" rows="5" maxlength="2000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="terminal-hint" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea><button id="run-terminal" type="submit" class="primary-button">Run</button><button id="cancel-terminal" type="button" class="secondary-button" hidden>Cancel command</button></form>
+                </div>
+                <p id="terminal-hint" class="tool-status">Type commands or multiline queries freely (up to 2,000 characters). Enter adds a line; Ctrl+Enter / Cmd+Enter or Run submits. Only documented read-only sample commands are simulated; other input is not executed or echoed. Output is capped at 20 entries; find shows at most 5 sample matches.</p>
+                <div class="terminal-examples" role="group" aria-label="Sample command shortcuts"><span>Try:</span><button class="secondary-button" data-terminal-example="help">help</button><button class="secondary-button" data-terminal-example="databases">show dbs</button><button class="secondary-button" data-terminal-example="collections">show collections</button><button id="terminal-find-example" class="secondary-button" data-terminal-example="find">Find in current collection</button></div>
+                <p id="terminal-progress" class="tool-status" role="status"></p>
+              </section>
+            </div>
           </div>
         </div>
         <div class="playground-footer"><span id="updated-at">No database session</span><span>Sample data / read-only exploration</span></div>
       </section>
-      <p class="design-caption">Fluent UI v9-inspired styling with native HTML controls; not the Fluent React component library. Shell and write operations are intentionally deferred.</p>
+      <p class="design-caption">Fluent UI v9-inspired native HTML controls, not Fluent React components. Terminal and document reads are simulations; real execution and writes remain out of scope.</p>
       <details class="review-controls">
         <summary>Prototype controls <span>Connection states and layout comparison</span></summary>
         <div class="review-controls-body">
           <div><label for="presentation">Connection presentation</label><select id="presentation"><option value="obscured">Blurred Playground + scoped overlay</option><option value="inline">Inline connection panel (alternative)</option></select></div>
-          <div><label for="scenario">Next Connect or Refresh outcome</label><select id="scenario"><option value="success">Success</option><option value="auth">Rejected credentials</option><option value="network">Network failure</option><option value="empty">No accessible databases</option><option value="partial">Partial statistics</option><option value="collections-error">Collection listing denied</option></select></div>
+          <div><label for="scenario">Next connection or data operation outcome</label><select id="scenario"><option value="success">Success</option><option value="auth">Rejected credentials</option><option value="network">Network failure</option><option value="empty">No accessible databases</option><option value="partial">Partial statistics</option><option value="collections-error">Collection listing denied</option><option value="read-denied">Document / terminal read denied</option></select></div>
           <div class="review-buttons"><button id="expire" class="secondary-button" disabled>Expire session</button><button id="lose-connection" class="secondary-button" disabled>Lose connection</button><button id="reset" class="secondary-button">Reset demo</button></div>
           <p>Demo expiry: 5 minutes idle / 15 minutes maximum. Leaving for Overview ends this demo session. Neither timing nor blade-navigation policy is approved for production.</p>
           <p>Blur is visual decoration, not a security control. The background contains only synthetic sample databases and the ready-to-explore workspace, never authenticated database data.</p>

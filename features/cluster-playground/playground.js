@@ -32,6 +32,10 @@
     idleAt: 0,
     expiresAt: 0,
     expiryTimer: null,
+    workspaceView: "overview",
+    documents: null,
+    terminal: null,
+    toolOperation: 0,
   };
 
   function icon(name) {
@@ -47,6 +51,7 @@
     timers.forEach(clearTimeout);
     timers.clear();
     state.loading.clear();
+    cancelToolOperation();
   }
 
   function later(callback, delay) {
@@ -66,6 +71,7 @@
 
   function clearSession() {
     cancelPending();
+    resetTools();
     clearTimeout(state.expiryTimer);
     state.expiryTimer = null;
     state.session = false;
@@ -151,6 +157,315 @@
   const size = (value) => value === null ? "Unavailable" : `${(value >= 1000 ? value / 1000 : value).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${value >= 1000 ? "GB" : "MB"}`;
   const card = (label, value, note = "") => `<div class="summary-card"><dt>${label}</dt><dd${value === "Unavailable" ? ' class="unavailable"' : ""}>${value}${note ? `<small>${note}</small>` : ""}</dd></div>`;
 
+  function cancelToolOperation() {
+    state.toolOperation += 1;
+    if (state.documents) state.documents.busy = false;
+    if (state.terminal) state.terminal.busy = false;
+  }
+
+  function resetTools() {
+    cancelToolOperation();
+    state.workspaceView = "overview";
+    state.documents = null;
+    state.terminal = null;
+    byId("document-filter").value = "{}";
+    byId("document-filter").removeAttribute("aria-invalid");
+    byId("terminal-command").value = "";
+    byId("terminal-command").placeholder = "";
+    ["documents-results", "terminal-output"].forEach((id) => byId(id).replaceChildren());
+    ["documents-context", "documents-json", "document-detail", "documents-error", "documents-status", "documents-page", "terminal-context", "terminal-scope", "terminal-progress"].forEach((id) => { byId(id).textContent = ""; });
+    byId("terminal-prompt").textContent = "cluster>";
+    byId("documents-workspace").hidden = true;
+    byId("terminal-workspace").hidden = true;
+    byId("document-inspector").hidden = true;
+  }
+
+  function namespace(dbId, collectionId = null) {
+    if (dbId === null) return { db: null, collection: null };
+    const db = state.catalog.find((item) => item.id === dbId);
+    if (!db) return { error: "This database context is no longer available. Refresh the inventory." };
+    const collection = collectionId === null ? null : db.collections.find((item) => item.id === collectionId);
+    if (collectionId !== null && !collection) return { error: "This collection context is no longer available. Select another collection." };
+    return { db, collection };
+  }
+
+  function openTool(view, dbId, collectionId = null) {
+    if (!checkSession() || state.phase === "refreshing") return;
+    const context = namespace(dbId, collectionId);
+    if (context.error || (view === "documents" && !context.collection)) {
+      state.message = context.error || "Select a collection before opening Documents.";
+      render();
+      announce(state.message);
+      return;
+    }
+    const returnView = state.workspaceView === "documents" && state.documents?.db.id === dbId && state.documents.collection.id === collectionId ? "documents" : "overview";
+    resetTools();
+    state.selection = context.db ? { db: context.db.id, collection: context.collection?.id ?? null } : null;
+    if (context.db) state.expanded.add(context.db.id);
+    state.workspaceView = view;
+    if (view === "terminal") {
+      state.terminal = { ...context, busy: false, returnView };
+    } else {
+      state.documents = { ...context, filter: "{}", rows: null, page: 0, pageSize: 50, format: "table", selected: null, error: "", invalid: false, busy: false };
+    }
+    if (context.db) loadCollections(context.db.id);
+    render();
+    byId(view === "terminal" ? "terminal-command" : "document-filter").focus();
+    announce(`${view === "terminal" ? "Terminal" : "Documents"} opened for ${context.collection ? `${context.db.name}.${context.collection.name}` : context.db?.name || "the cluster"}. Simulated connection reused.`);
+    if (view === "documents") findDocuments();
+  }
+
+  function sampleDocuments(db, collection) {
+    return Array.from({ length: 75 }, (_, index) => ({
+      _id: index + 1,
+      phase: 1 + (index + db.id + collection.id) % 3,
+      seed: index % 2 === 0,
+      v: (db.id + 1) * 1000 + (collection.id + 1) * 100 + index + 1,
+    }));
+  }
+
+  function parseFilter(text) {
+    if (text.length > 2000) return { error: "Keep the sample JSON filter within 2,000 characters." };
+    let filter;
+    try {
+      filter = JSON.parse(text);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return { error: "Enter a valid JSON object, for example {} or {\"phase\": 2}. No query was run." };
+    }
+    if (!filter || Array.isArray(filter) || typeof filter !== "object") return { error: "The filter must be a JSON object, not an array or scalar." };
+    const fields = ["_id", "phase", "seed", "v"];
+    const scalar = (value) => value === null || typeof value === "boolean" || typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+    for (const [field, condition] of Object.entries(filter)) {
+      if (!fields.includes(field)) return { error: "This sample supports only _id, phase, seed and v. Advanced fields and operators are not implemented." };
+      if (scalar(condition)) continue;
+      if (Array.isArray(condition) || !condition || !Object.keys(condition).length) return { error: "Use a scalar equality value or a supported comparison object." };
+      for (const [operator, value] of Object.entries(condition)) {
+        if (!["$eq", "$ne", "$gt", "$gte", "$lt", "$lte"].includes(operator)) return { error: "Supported comparisons are $eq, $ne, $gt, $gte, $lt and $lte. No query was run." };
+        if (!scalar(value) || (!["$eq", "$ne"].includes(operator) && typeof value !== "number")) return { error: "Use scalar values for equality and finite numbers for ordered comparisons." };
+      }
+    }
+    return { filter };
+  }
+
+  function matchesFilter(document, filter) {
+    return Object.entries(filter).every(([field, condition]) => {
+      const actual = document[field];
+      if (condition === null || typeof condition !== "object") return actual === condition;
+      return Object.entries(condition).every(([operator, value]) => {
+        if (operator === "$eq") return actual === value;
+        if (operator === "$ne") return actual !== value;
+        if (typeof actual !== "number") return false;
+        if (operator === "$gt") return actual > value;
+        if (operator === "$gte") return actual >= value;
+        if (operator === "$lt") return actual < value;
+        return actual <= value;
+      });
+    });
+  }
+
+  function runToolRead(success, failure) {
+    const operation = ++state.toolOperation;
+    const outcome = byId("scenario").value;
+    later(() => {
+      if (operation !== state.toolOperation || !checkSession()) return;
+      if (outcome === "auth") {
+        invalidate("expired", "The simulated database authentication is no longer valid. Tool input and results were cleared. Reconnect with new dummy credentials.");
+        return;
+      }
+      if (outcome === "network" || outcome === "read-denied") {
+        if (outcome === "network") state.stale = true;
+        const message = outcome === "network"
+          ? "The simulated read failed because the network is unavailable. No new results were loaded. Connection health is unconfirmed; retry or reconnect."
+          : "This simulated identity does not have permission for this read. No new results were loaded. Check database permissions or reconnect with another identity.";
+        failure(message);
+        render();
+        announce(message);
+        return;
+      }
+      state.stale = false;
+      success();
+      render();
+    }, 650);
+  }
+
+  function findDocuments() {
+    const docs = state.documents;
+    if (!checkSession() || !docs || docs.busy || state.phase === "refreshing") return;
+    const parsed = parseFilter(docs.filter);
+    docs.error = parsed.error || "";
+    docs.invalid = Boolean(parsed.error);
+    if (parsed.error) {
+      renderToolWorkspace();
+      announce(parsed.error);
+      byId("document-filter").focus();
+      return;
+    }
+    docs.busy = true;
+    renderToolWorkspace();
+    runToolRead(() => {
+      docs.rows = sampleDocuments(docs.db, docs.collection).filter((document) => matchesFilter(document, parsed.filter));
+      docs.page = 0;
+      docs.selected = null;
+      docs.busy = false;
+      announce(`${docs.rows.length} matching sample documents in ${docs.db.name}.${docs.collection.name}.`);
+    }, (message) => {
+      docs.busy = false;
+      docs.error = message;
+    });
+  }
+
+  function renderDocumentResults() {
+    const docs = state.documents;
+    const rows = docs.rows || [];
+    const pageRows = rows.slice(docs.page * docs.pageSize, (docs.page + 1) * docs.pageSize);
+    const focusedId = byId("documents-results").contains(document.activeElement) ? document.activeElement.dataset.document : null;
+    byId("documents-results").hidden = docs.format !== "table" || !rows.length;
+    byId("documents-json").hidden = docs.format !== "json" || !rows.length;
+    byId("documents-empty").hidden = docs.rows === null || rows.length > 0;
+    byId("documents-results").innerHTML = rows.length ? `<table class="data-table document-table"><caption class="sr-only">Sample documents in ${docs.db.name}.${docs.collection.name}</caption><thead><tr><th scope="col">_id</th><th scope="col">phase</th><th scope="col">seed</th><th scope="col">v</th></tr></thead><tbody>${pageRows.map((item) => `<tr><td><button class="text-button" data-document="${item._id}" aria-label="Inspect document ${item._id}">${item._id}</button></td><td>${item.phase}</td><td>${item.seed}</td><td>${item.v}</td></tr>`).join("")}</tbody></table>` : "";
+    if (focusedId) {
+      const target = byId("documents-results").querySelector(`[data-document="${focusedId}"]`) || byId("document-filter");
+      target.focus({ preventScroll: true });
+    }
+    byId("documents-json").textContent = docs.rows === null ? "" : JSON.stringify(pageRows, null, 2);
+    byId("documents-page").textContent = `Page ${docs.page + 1} of ${Math.max(1, Math.ceil(rows.length / docs.pageSize))}`;
+    byId("documents-previous").disabled = docs.busy || docs.page === 0;
+    byId("documents-next").disabled = docs.busy || (docs.page + 1) * docs.pageSize >= rows.length;
+    byId("documents-page-size").disabled = docs.busy;
+    byId("documents-status").textContent = docs.rows === null
+      ? docs.busy ? "Loading the collection's 75-document sample..." : "No successful document read yet."
+      : `${docs.busy || docs.error ? "Last successful results: " : ""}${rows.length ? docs.page * docs.pageSize + 1 : 0}-${Math.min(rows.length, (docs.page + 1) * docs.pageSize)} of ${rows.length} matching sample documents / 75 generated in this collection.`;
+    const selected = rows.find((item) => item._id === docs.selected);
+    byId("document-inspector").hidden = !selected || docs.format !== "table";
+    byId("document-detail").textContent = selected ? JSON.stringify(selected, null, 2) : "";
+  }
+
+  function renderToolWorkspace() {
+    const terminalActive = state.workspaceView === "terminal";
+    byId("terminal-toggle").setAttribute("aria-pressed", String(terminalActive));
+    byId("terminal-toggle").disabled = !state.session || state.phase === "refreshing";
+    byId("terminal-toggle").title = terminalActive ? "Return to the workspace" : "Open terminal for the current context";
+    byId("workspace-content").hidden = state.workspaceView !== "overview";
+    byId("documents-workspace").hidden = state.workspaceView !== "documents";
+    byId("terminal-workspace").hidden = state.workspaceView !== "terminal";
+    const docs = state.documents;
+    if (docs && state.workspaceView === "documents") {
+      const busy = docs.busy || state.phase === "refreshing";
+      byId("documents-context").textContent = `${docs.db.name} / ${docs.collection.name}`;
+      if (byId("document-filter").value !== docs.filter) byId("document-filter").value = docs.filter;
+      byId("document-filter").setAttribute("aria-invalid", String(docs.invalid));
+      byId("document-filter").readOnly = busy;
+      byId("documents-error").hidden = !docs.error;
+      byId("documents-error").textContent = docs.error;
+      byId("documents-loading").hidden = !docs.busy;
+      byId("find-documents").disabled = busy;
+      byId("refresh-documents").disabled = busy;
+      byId("cancel-documents").hidden = !docs.busy;
+      byId("documents-workspace").setAttribute("aria-busy", String(docs.busy));
+      byId("documents-page-size").value = String(docs.pageSize);
+      byId("documents-format").value = docs.format;
+      renderDocumentResults();
+    }
+    const terminal = state.terminal;
+    if (terminal && state.workspaceView === "terminal") {
+      byId("terminal-back").textContent = terminal.returnView === "documents" && terminal.collection ? "Back to Documents" : "Back to overview";
+      const busy = terminal.busy || state.phase === "refreshing";
+      const label = terminal.collection ? `${terminal.db.name}.${terminal.collection.name}` : terminal.db?.name || "All accessible databases";
+      byId("terminal-context").textContent = `docdb-commerce-demo / ${label}`;
+      byId("terminal-scope").textContent = `Context: ${terminal.collection ? "Collection" : terminal.db ? "Database" : "Cluster"} / ${label}`;
+      byId("terminal-prompt").textContent = `${terminal.collection ? `${terminal.db.name}.${terminal.collection.name}` : terminal.db?.name || "cluster"}>`;
+      byId("terminal-command").placeholder = terminal.collection ? `db.${terminal.collection.name}.find({})` : terminal.db ? "show collections" : "show dbs";
+      byId("terminal-command").readOnly = busy;
+      byId("run-terminal").disabled = busy;
+      byId("cancel-terminal").hidden = !terminal.busy;
+      byId("terminal-find-example").disabled = !terminal.collection;
+      byId("terminal-progress").textContent = terminal.busy ? "Running simulated read..." : "No real command execution. Existing demo connection reused.";
+    }
+  }
+
+  function appendTerminal(label, output, error = false) {
+    const entry = document.createElement("div");
+    entry.className = `terminal-entry${error ? " error" : ""}`;
+    const command = document.createElement("div");
+    command.className = "terminal-command-label";
+    command.textContent = `> ${label}`;
+    const result = document.createElement("pre");
+    result.textContent = output;
+    entry.append(command, result);
+    const log = byId("terminal-output");
+    log.append(entry);
+    while (log.children.length > 20) log.firstElementChild.remove();
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function terminalPlan(text) {
+    const terminal = state.terminal;
+    const command = text.trim().replace(/;$/, "");
+    if (command === "help") return { local: true, label: "help", output: "Read-only sample commands:\nhelp | clear | show dbs | use <database>\nshow collections | db.getCollectionNames() | db.stats()\ndb.<collection>.find(<JSON filter>)\nFind supports only the documented sample filter subset; output shows at most 5 matches.\nContext is not an authorization boundary. Never enter secrets." };
+    if (command === "clear") return { local: true, clear: true };
+    if (command === "show dbs") return { label: "show dbs", output: state.catalog.map((db) => db.name).join("\n") || "No accessible databases in this demo scope." };
+    const use = command.match(/^use\s+([a-zA-Z0-9_]+)$/);
+    if (use) {
+      const db = state.catalog.find((item) => item.name === use[1]);
+      return db ? { local: true, label: `use ${db.name}`, output: `Current database changed to ${db.name}. Collection context cleared.`, context: { db, collection: null } } : { error: "That database is not in the accessible sample inventory. Use show dbs to list available contexts." };
+    }
+    const listing = command === "show collections" || command === "db.getCollectionNames()";
+    const find = command.match(/^db\.(?:getCollection\("([a-zA-Z0-9_]+)"\)|([a-zA-Z0-9_]+))\.find\(([\s\S]*)\)$/);
+    if (!listing && command !== "db.stats()" && !find) return { error: "Unsupported or write command. Nothing was executed and the input was discarded. Use help for the read-only sample commands." };
+    if (!terminal.db) return { error: "Choose a database context first with use <database>, or open a database or collection terminal." };
+    if (listing) {
+      if (state.outcome === "collections-error") return { error: "Collection listing is denied in this simulated scenario. No collection results were loaded." };
+      return { label: command, output: terminal.db.collections.map((item) => item.name).join("\n") };
+    }
+    if (command === "db.stats()") return { label: "db.stats()", output: JSON.stringify({ database: terminal.db.name, collections: terminal.db.collections.length, ...totals(terminal.db.collections), simulated: true }, null, 2) };
+    const collection = terminal.db.collections.find((item) => item.name === (find[1] || find[2]));
+    if (!collection) return { error: "That collection is not in this database's sample inventory. Use show collections to inspect the available names." };
+    const parsed = parseFilter(find[3]);
+    if (parsed.error) return parsed;
+    const rows = sampleDocuments(terminal.db, collection).filter((item) => matchesFilter(item, parsed.filter));
+    return { label: `db.getCollection("${collection.name}").find(<filter>)`, output: `${JSON.stringify(rows.slice(0, 5), null, 2)}\nShowing ${Math.min(5, rows.length)} of ${rows.length} matching sample documents (5-result terminal preview limit).` };
+  }
+
+  function runTerminal() {
+    if (!checkSession() || !state.terminal || state.terminal.busy || state.phase === "refreshing") return;
+    const text = byId("terminal-command").value;
+    byId("terminal-command").value = "";
+    byId("terminal-command").focus();
+    const plan = text.length > 2000 ? { error: "Keep commands within 2,000 characters. Nothing was executed." } : terminalPlan(text);
+    if (plan.error) {
+      appendTerminal("Command not executed", plan.error, true);
+      announce(plan.error);
+      return;
+    }
+    if (plan.clear) {
+      byId("terminal-output").replaceChildren();
+      announce("Terminal output cleared.");
+      return;
+    }
+    if (plan.context) {
+      Object.assign(state.terminal, plan.context);
+      state.selection = { db: plan.context.db.id, collection: null };
+      state.expanded.add(plan.context.db.id);
+      loadCollections(plan.context.db.id);
+    }
+    if (plan.local) {
+      appendTerminal(plan.label, plan.output);
+      render();
+      return;
+    }
+    state.terminal.busy = true;
+    renderToolWorkspace();
+    runToolRead(() => {
+      state.terminal.busy = false;
+      appendTerminal(plan.label, plan.output);
+      announce("Simulated terminal read completed.");
+    }, (message) => {
+      state.terminal.busy = false;
+      appendTerminal("Read failed", message, true);
+    });
+  }
+
   function homeWorkspace(catalog) {
     const all = catalog.flatMap((db) => db.collections);
     const stats = totals(all);
@@ -196,9 +511,9 @@
       if (expanded) {
         if (state.loading.has(db.id)) children = '<li class="tree-message" role="status">Loading collections...</li>';
         else if (state.denied.has(db.id)) children = `<li class="tree-message">Collection listing denied.<button class="text-button" data-action="retry" data-db="${db.id}" data-focus="retry-${db.id}">Retry ${db.name}</button></li>`;
-        else if (state.loaded.has(db.id)) children = db.collections.map((collection) => `<li><button class="collection-button" data-action="collection" data-db="${db.id}" data-collection="${collection.id}" data-focus="collection-${db.id}-${collection.id}"${state.selection?.db === db.id && state.selection.collection === collection.id ? ' aria-current="true"' : ""}>${icon("grid")}<span class="node-name">${collection.name}</span></button></li>`).join("");
+        else if (state.loaded.has(db.id)) children = db.collections.map((collection) => `<li class="collection-row"><button class="collection-button" data-action="collection" data-db="${db.id}" data-collection="${collection.id}" data-focus="collection-${db.id}-${collection.id}"${state.selection?.db === db.id && state.selection.collection === collection.id ? ' aria-current="true"' : ""}>${icon("grid")}<span class="node-name">${collection.name}</span></button><button class="node-action" data-action="documents" data-db="${db.id}" data-collection="${collection.id}" data-focus="documents-${db.id}-${collection.id}" aria-label="Open documents for ${db.name}.${collection.name}" title="Open documents">${icon("document")}</button><button class="node-action" data-action="terminal" data-db="${db.id}" data-collection="${collection.id}" data-focus="terminal-${db.id}-${collection.id}" aria-label="Open terminal for collection ${db.name}.${collection.name}" title="Open collection terminal">${icon("play")}</button></li>`).join("");
       }
-      return `<li><div class="database-row"><button class="disclosure" data-action="expand" data-db="${db.id}" data-focus="expand-${db.id}" aria-expanded="${expanded}" aria-controls="collections-${db.id}" aria-label="${expanded ? "Collapse" : "Expand"} ${db.name}">${icon("chevron")}</button><button class="database-button" data-action="database" data-db="${db.id}" data-focus="database-${db.id}" title="${db.name}"${selectedDb ? ' aria-current="true"' : ""}>${icon("db")}<span class="node-name">${db.name}</span><span class="node-count" aria-label="${db.collections.length} collections">${db.collections.length}</span></button></div><ul id="collections-${db.id}" class="collection-list"${expanded ? "" : " hidden"}>${children}</ul></li>`;
+      return `<li><div class="database-row"><button class="disclosure" data-action="expand" data-db="${db.id}" data-focus="expand-${db.id}" aria-expanded="${expanded}" aria-controls="collections-${db.id}" aria-label="${expanded ? "Collapse" : "Expand"} ${db.name}">${icon("chevron")}</button><button class="database-button" data-action="database" data-db="${db.id}" data-focus="database-${db.id}" title="${db.name}"${selectedDb ? ' aria-current="true"' : ""}>${icon("db")}<span class="node-name">${db.name}</span><span class="node-count" aria-label="${db.collections.length} collections">${db.collections.length}</span></button><button class="node-action" data-action="terminal" data-db="${db.id}" data-focus="terminal-${db.id}" aria-label="Open terminal for database ${db.name}" title="Open database terminal">${icon("play")}</button></div><ul id="collections-${db.id}" class="collection-list"${expanded ? "" : " hidden"}>${children}</ul></li>`;
     }).join("");
     if (focusKey) {
       const target = byId("database-list").querySelector(`[data-focus="${focusKey}"]`)
@@ -209,7 +524,7 @@
   }
 
   function collectionRows(db) {
-    return db.collections.map((item) => `<tr><td><button class="text-button" data-action="collection" data-db="${db.id}" data-collection="${item.id}">${item.name}</button></td><td>${size(item.storage)}</td><td>${count(item.documents)}</td><td>${count(item.indexes)}</td><td>${size(item.indexSize)}</td></tr>`).join("");
+    return db.collections.map((item) => `<tr><td><button class="text-button" data-action="collection" data-db="${db.id}" data-collection="${item.id}">${item.name}</button></td><td>${size(item.storage)}</td><td>${count(item.documents)}</td><td>${count(item.indexes)}</td><td>${size(item.indexSize)}</td><td><span class="row-actions"><button class="text-button" data-action="documents" data-db="${db.id}" data-collection="${item.id}" aria-label="Open documents for ${db.name}.${item.name}">Documents</button><button class="text-button" data-action="terminal" data-db="${db.id}" data-collection="${item.id}" aria-label="Open terminal for collection ${db.name}.${item.name}">Terminal</button></span></td></tr>`).join("");
   }
 
   function renderWorkspace() {
@@ -227,15 +542,16 @@
     const stats = collection || totals(db.collections);
     workspace.innerHTML = `<div class="selection-path"><button class="text-button" data-action="home">All databases</button><span>/</span>${collection ? `<button class="text-button" data-action="database" data-db="${db.id}">${db.name}</button><span>/ ${collection.name}</span>` : `<span>${db.name}</span>`}</div>
       <h3>${collection ? collection.name : db.name}</h3><p>${collection ? `Collection in ${db.name}` : "Database overview"} <span aria-hidden="true">/</span> Sample data</p>
+      <div class="namespace-actions">${collection ? `<button class="primary-button" data-action="documents" data-db="${db.id}" data-collection="${collection.id}">${icon("document")}Open documents</button>` : ""}<button class="secondary-button" data-action="terminal" data-db="${db.id}"${collection ? ` data-collection="${collection.id}"` : ""}>${icon("play")}Open ${collection ? "collection" : "database"} terminal</button></div>
       <dl class="summary-cards">${card("Storage used", size(stats.storage))}${card("Documents", count(stats.documents))}${card("Indexes", count(stats.indexes))}${card("Index size", size(stats.indexSize))}</dl>`;
     if (collection) {
-      workspace.insertAdjacentHTML("beforeend", `<h4>Collection information</h4><dl class="detail-facts"><div><dt>Database</dt><dd>${db.name}</dd></div><div><dt>Collection</dt><dd>${collection.name}</dd></div><div><dt>Connection</dt><dd>${state.stale ? "Health unconfirmed (simulated)" : "Connected (simulated)"}</dd></div><div><dt>Prototype scope</dt><dd>Metadata and statistics only</dd></div></dl><p class="workspace-footnote">Document browsing, queries, indexes management, and writes are not specified by the supplied screenshot. They are not implemented or implied here.</p>`);
+      workspace.insertAdjacentHTML("beforeend", `<h4>Collection information</h4><dl class="detail-facts"><div><dt>Database</dt><dd>${db.name}</dd></div><div><dt>Collection</dt><dd>${collection.name}</dd></div><div><dt>Connection</dt><dd>${state.stale ? "Health unconfirmed (simulated)" : "Connected (simulated)"}</dd></div><div><dt>Prototype scope</dt><dd>Read-only sample documents, statistics and terminal</dd></div></dl><p class="workspace-footnote">Open documents to filter and inspect a 75-document synthetic preview, or start a terminal in this collection's context. Real execution, writes, index management and Query Insights performance analysis are not implemented.</p>`);
     } else if (state.loading.has(db.id)) {
       workspace.insertAdjacentHTML("beforeend", '<div class="workspace-loading" role="status"><span class="spinner" aria-hidden="true"></span>Loading collections...</div>');
     } else if (state.denied.has(db.id)) {
       workspace.insertAdjacentHTML("beforeend", `<div class="message warning" role="status">Collection listing is denied in this simulated scenario. Database statistics remain available; collection inventory is unknown, not empty.</div><p><button class="secondary-button" data-action="retry" data-db="${db.id}">Retry collections</button></p>`);
     } else {
-      workspace.insertAdjacentHTML("beforeend", `<div class="list-heading"><h4>Collections</h4><span>${db.collections.length} in this database</span></div><div class="table-scroll"><table class="data-table"><caption class="sr-only">Collections in ${db.name}</caption><thead><tr><th scope="col">Collection</th><th scope="col">Storage used</th><th scope="col">Documents</th><th scope="col">Indexes</th><th scope="col">Index size</th></tr></thead><tbody>${collectionRows(db)}</tbody></table></div><p class="workspace-footnote">Database statistics are independently simulated. Actual permissions and command support require validation.</p>`);
+      workspace.insertAdjacentHTML("beforeend", `<div class="list-heading"><h4>Collections</h4><span>${db.collections.length} in this database</span></div><div class="table-scroll"><table class="data-table"><caption class="sr-only">Collections in ${db.name}</caption><thead><tr><th scope="col">Collection</th><th scope="col">Storage used</th><th scope="col">Documents</th><th scope="col">Indexes</th><th scope="col">Index size</th><th scope="col">Explore</th></tr></thead><tbody>${collectionRows(db)}</tbody></table></div><p class="workspace-footnote">Database statistics are independently simulated. Actual permissions and command support require validation.</p>`);
     }
   }
 
@@ -245,6 +561,7 @@
     byId("connection-label").textContent = state.stale && state.phase !== "refreshing" ? "Connection unverified" : labels[state.phase];
     byId("connection-badge").className = `connection-badge ${state.stale ? "lost" : state.session ? "connected" : state.phase}`;
     byId("refresh").disabled = !state.session || busy;
+    byId("cluster-terminal").disabled = !state.session || busy;
     byId("refresh").querySelector("span").textContent = state.phase === "refreshing" ? "Refreshing..." : "Refresh";
     byId("connect").hidden = state.session || state.phase === "connecting";
     byId("disconnect").hidden = !state.session;
@@ -268,8 +585,9 @@
     byId("preview-note").hidden = !obscured;
     if (state.session) {
       renderExplorer();
-      renderWorkspace();
+      if (state.workspaceView === "overview") renderWorkspace();
     }
+    renderToolWorkspace();
   }
 
   function loadCollections(dbId) {
@@ -297,13 +615,14 @@
       if (refreshing) {
         state.phase = "connected";
         state.stale = true;
-        state.message = "Refresh failed (simulated network error). Previously loaded data is shown with its last-success timestamp. Try Refresh again. Connection health is not confirmed.";
+        state.message = "Refresh failed (simulated network error). Previously loaded inventory and statistics are shown with their last-success timestamp. Try Refresh again.";
       } else {
         clearSession();
         state.phase = "locked";
         state.error = "The simulated database could not be reached. Check the connection path and try again. No firewall settings were changed.";
       }
     } else {
+      resetTools();
       state.session = true;
       state.stale = false;
       if (!refreshing) {
@@ -331,6 +650,7 @@
   function refresh() {
     if (!checkSession() || state.phase === "refreshing") return;
     cancelPending();
+    resetTools();
     state.phase = "refreshing";
     state.message = "";
     const outcome = byId("scenario").value;
@@ -374,12 +694,20 @@
     if (!button || !checkSession()) return;
     const action = button.dataset.action;
     const dbId = Number(button.dataset.db);
+    const collectionId = button.dataset.collection === undefined ? null : Number(button.dataset.collection);
     const fromWorkspace = byId("workspace-content").contains(button);
+    if (action === "terminal" || action === "documents") {
+      openTool(action, dbId, collectionId);
+      return;
+    }
     if (action === "refresh") {
       refresh();
       return;
     }
-    if (action === "home") state.selection = null;
+    if (action === "home") {
+      resetTools();
+      state.selection = null;
+    }
     else if (action === "expand") {
       if (state.expanded.has(dbId)) state.expanded.delete(dbId);
       else {
@@ -390,6 +718,7 @@
       if (byId("scenario").value !== "collections-error") state.outcome = byId("scenario").value === "partial" ? "partial" : "success";
       loadCollections(dbId);
     } else {
+      resetTools();
       state.selection = { db: dbId, collection: action === "collection" ? Number(button.dataset.collection) : null };
       state.expanded.add(dbId);
       if (action === "database") loadCollections(dbId);
@@ -401,6 +730,7 @@
 
   byId("all-databases").addEventListener("click", () => {
     if (!checkSession()) return;
+    resetTools();
     state.selection = null;
     render();
     announce("All databases. Workspace updated.");
@@ -428,6 +758,117 @@
   });
   byId("disconnect").addEventListener("click", () => invalidate("disconnected", "Disconnected. Demo session, database data, and connection inputs have been cleared."));
   byId("refresh").addEventListener("click", refresh);
+  byId("cluster-terminal").addEventListener("click", () => openTool("terminal", null));
+  byId("documents-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    findDocuments();
+  });
+  byId("document-filter").addEventListener("input", () => {
+    if (state.documents) state.documents.filter = byId("document-filter").value;
+  });
+  byId("refresh-documents").addEventListener("click", findDocuments);
+  byId("cancel-documents").addEventListener("click", () => {
+    if (!checkSession() || !state.documents) return;
+    cancelToolOperation();
+    state.documents.error = "Find cancelled. No new results were loaded.";
+    renderToolWorkspace();
+    byId("find-documents").focus();
+    announce(state.documents.error);
+  });
+  byId("documents-terminal").addEventListener("click", () => {
+    if (state.documents) openTool("terminal", state.documents.db.id, state.documents.collection.id);
+  });
+  const closeTool = () => {
+    if (!checkSession()) return;
+    resetTools();
+    if (state.selection && state.selection.collection === null) loadCollections(state.selection.db);
+    render();
+    byId("workspace-content").focus();
+  };
+  const toggleTerminal = () => {
+    if (!checkSession() || state.phase === "refreshing") return;
+    if (state.workspaceView === "terminal") {
+      const terminal = state.terminal;
+      if (terminal.returnView === "documents" && terminal.collection) openTool("documents", terminal.db.id, terminal.collection.id);
+      else closeTool();
+    } else {
+      openTool("terminal", state.selection?.db ?? null, state.selection?.collection ?? null);
+    }
+  };
+  byId("terminal-toggle").addEventListener("click", toggleTerminal);
+  byId("documents-back").addEventListener("click", closeTool);
+  byId("terminal-back").addEventListener("click", toggleTerminal);
+  const changeDocumentPage = (delta) => {
+    if (!checkSession() || !state.documents || state.documents.busy || !state.documents.rows) return;
+    const docs = state.documents;
+    docs.page = Math.max(0, Math.min(Math.max(0, Math.ceil(docs.rows.length / docs.pageSize) - 1), docs.page + delta));
+    docs.selected = null;
+    renderToolWorkspace();
+    announce(byId("documents-page").textContent);
+  };
+  byId("documents-previous").addEventListener("click", () => changeDocumentPage(-1));
+  byId("documents-next").addEventListener("click", () => changeDocumentPage(1));
+  byId("documents-page-size").addEventListener("change", () => {
+    if (!checkSession() || !state.documents || state.documents.busy) return;
+    state.documents.pageSize = Number(byId("documents-page-size").value);
+    state.documents.page = 0;
+    state.documents.selected = null;
+    renderToolWorkspace();
+    announce("Document page size changed. Returned to page 1.");
+  });
+  byId("documents-format").addEventListener("change", () => {
+    if (!checkSession() || !state.documents) return;
+    state.documents.format = byId("documents-format").value;
+    renderToolWorkspace();
+  });
+  byId("documents-results").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-document]");
+    if (!button || !checkSession() || !state.documents) return;
+    state.documents.selected = Number(button.dataset.document);
+    renderToolWorkspace();
+    byId("close-inspector").focus();
+  });
+  byId("close-inspector").addEventListener("click", () => {
+    if (!checkSession() || !state.documents) return;
+    const selected = state.documents.selected;
+    state.documents.selected = null;
+    renderToolWorkspace();
+    byId("documents-results").querySelector(`[data-document="${selected}"]`)?.focus();
+  });
+  byId("terminal-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    runTerminal();
+  });
+  byId("terminal-command").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      byId("terminal-form").requestSubmit();
+    }
+  });
+  byId("cancel-terminal").addEventListener("click", () => {
+    if (!checkSession() || !state.terminal) return;
+    cancelToolOperation();
+    appendTerminal("Command cancelled", "No new result was produced.");
+    renderToolWorkspace();
+    byId("terminal-command").focus();
+  });
+  byId("clear-terminal").addEventListener("click", () => {
+    if (!checkSession() || !state.terminal) return;
+    cancelToolOperation();
+    byId("terminal-command").value = "";
+    byId("terminal-output").replaceChildren();
+    renderToolWorkspace();
+    byId("terminal-command").focus();
+    announce("Terminal input and output cleared.");
+  });
+  document.querySelectorAll("[data-terminal-example]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!checkSession() || !state.terminal || state.terminal.busy) return;
+      const examples = { help: "help", databases: "show dbs", collections: "show collections", find: state.terminal.collection ? `db.${state.terminal.collection.name}.find({})` : "" };
+      byId("terminal-command").value = examples[button.dataset.terminalExample];
+      byId("terminal-command").focus();
+    });
+  });
   byId("expire").addEventListener("click", expire);
   byId("lose-connection").addEventListener("click", () => invalidate("lost", "The simulated connection was lost. Database data has been cleared. Enter dummy credentials again to reconnect."));
   byId("presentation").addEventListener("change", render);

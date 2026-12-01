@@ -6,13 +6,20 @@ Open [Cluster Playground](features/cluster-playground/mockup.html) directly in a
 
 - Use **dummy credentials only**. Any nonempty username/password works with the Success demo outcome. Inputs clear immediately on submission; no actual database connection is made.
 - Explore all 24 synthetic databases, filter names, expand databases to load collections, and select database/collection metadata and statistics.
+- Select **Cluster terminal** for the complete accessible-cluster context. Database/collection rows have labelled terminal icons; their overviews also have **Open database terminal** or **Open collection terminal**. Opening a new tool context replaces the previous tool's input/output.
+- The persistent **Terminal** toggle switches the current cluster/database/collection workspace into its terminal. Toggle off to return to the originating overview or Documents view. Switching views clears tool drafts/results as before; no password prompt is repeated.
+- The terminal has a free-form multiline editor, not just command shortcuts. Enter adds a line; **Ctrl+Enter / Cmd+Enter** or **Run** submits. The 2,000-character editor accepts your own text, but this mockup simulates only the documented sample commands; it never executes arbitrary JavaScript or real database queries.
+- The terminal is a bounded read-only simulation. Try `help`, `show dbs`, `use company_db`, `show collections`, `db.stats()` and `db.products.find({})`. Collection terminals start with the correct database and collection; context is not a permission boundary. Unsupported or write commands are discarded with an error, never evaluated or echoed.
+- Select a collection's **Open documents** icon/action. The Documents workspace generates 75 sample documents with `_id`, `phase`, `seed` and `v`, separate from dashboard statistics. Try `{}`, `{"phase": 2}`, or `{"_id": {"$gte": 70}}`. Use Table/JSON, page sizes 10/25/50, Previous/Next and document-ID inspection. **Open collection terminal** preserves that namespace.
 - The desktop explorer is fixed-width with independent vertical scrolling. Narrow screens stack explorer and workspace.
 - The connection prompt opens over a blurred preview of Database Explorer and the "Your cluster, ready to explore" workspace. Only synthetic sample data appears behind blur; resource navigation remains available. **Prototype controls** retains inline authentication as an alternative.
-- Choose rejected credentials, network failure, no accessible databases, partial statistics, or denied collection listing; then Connect or Refresh. To recover from a denied collection listing, select Success and use its Retry action.
+- Choose rejected credentials, network failure, no accessible databases, partial statistics, denied collection listing or denied tool reads under **Prototype controls**. Outcomes apply to connection/refresh and tool reads where relevant. Select Success and retry to recover; collection listing has its own Retry action.
 - Try Refresh, Disconnect, Expire session, Lose connection, Cancel connection and Not now. Refresh failure preserves timestamped previous results; invalidation clears them.
 - Demo sessions expire after 5 minutes idle or 15 minutes total. Leaving for Overview ends the session; browser Back requires reconnecting. These are comparison defaults, not approved production policy.
 - All data, counts, permissions and operations are synthetic. Database size and index statistics are not validated service/API claims.
-- This is native HTML/CSS/JavaScript with Fluent UI v9-inspired styling, **not actual Fluent React v9 components**. Querying, shell, writes and credential-bearing clipboard actions are deliberately deferred.
+- Tool reads show loading/cancellation, validation, permission and network errors without inventing success. Query text, results, inspector state and the terminal's last 20 curated output entries are memory-only and clear on session/context invalidation. Find in the terminal returns at most 5 sample matches; Documents pagination reaches all matches.
+- The cluster-level **Refresh** exits the tool workspace and clears its state before refreshing inventory, including on failure. A successful subsequent tool read confirms connection health; an earlier inventory-refresh warning and its last-success timestamp remain until inventory refresh succeeds.
+- This is native HTML/CSS/JavaScript with Fluent UI v9-inspired styling, **not actual Fluent React v9 components**. Real command execution, a full query engine, writes, import/export, index management, Query Insights performance analysis and credential-bearing clipboard actions remain deferred.
 
 ### Exploration and specifications
 
@@ -24,6 +31,10 @@ Installed OpenSpec **2.0.0** uses the standard change/delta-spec layout rather t
 - [UX design and open questions](openspec/changes/archive/2026-12-01-cluster-playground/design.md)
 - [Security boundaries](openspec/changes/archive/2026-12-01-cluster-playground/security.md)
 - [Prototype decision log](openspec/changes/archive/2026-12-01-cluster-playground/decisions.md)
+- [Terminal requirements](openspec/specs/playground-terminal/spec.md)
+- [Documents requirements](openspec/specs/collection-documents/spec.md)
+- [Archived terminal and Documents prototype](openspec/changes/archive/2026-12-01-cluster-playground-tools/proposal.md)
+- [Tool UX, security boundaries and open questions](openspec/changes/archive/2026-12-01-cluster-playground-tools/design.md)
 
 Archiving this prototype does not constitute production architecture or security approval. Validate the specs with `openspec validate --all --strict --no-interactive`. The browser cannot directly establish a MongoDB wire-protocol connection; production requires a separately approved authenticated broker/driver, TLS, networking, server-side authorization and bounded volatile credential retention if strictly necessary. This static mockup cannot guarantee browser memory zeroization, password-manager behavior, cache policy or server cleanup.
 
