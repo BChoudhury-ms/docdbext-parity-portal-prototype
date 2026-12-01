@@ -66,6 +66,9 @@
 
       <section id="playground" aria-label="Database playground">
         <div class="playground-commandbar" role="group" aria-label="Playground actions">
+          <button id="create-database" class="primary-button" data-action="create-database" disabled>+ Create database</button>
+          <button id="create-collection" class="secondary-button" data-action="create-collection" disabled>+ Create collection</button>
+          <button id="cluster-actions" class="command" data-action="resource-menu" aria-label="Cluster actions" aria-haspopup="menu" disabled>&#8943;</button>
           <button id="refresh" class="command" disabled><svg class="icon"><use href="#i-refresh"/></svg><span>Refresh</span></button>
           <button id="cluster-terminal" class="command" disabled><svg class="icon"><use href="#i-play"/></svg>Cluster terminal</button>
           <button id="query-playground" class="command" disabled><svg class="icon"><use href="#i-code"/></svg>Query Playground</button>
@@ -74,6 +77,7 @@
           <span class="connection-spacer"></span><span id="connection-badge" class="connection-badge" role="status"><span class="status-dot"></span><span id="connection-label">Not connected</span></span>
         </div>
         <div class="prototype-notice"><svg class="icon small"><use href="#i-info"/></svg><span>Interactive mockup. All data and connections are simulated. <strong>Use dummy credentials only.</strong></span></div>
+        <p id="collection-copy-status" class="collection-copy-status" role="status" hidden></p>
         <div id="operation-message" class="message warning" role="status" hidden></div>
         <div id="playground-stage" class="playground-stage">
           <div id="restricted-preview" class="restricted-preview" aria-hidden="true" inert hidden></div>
@@ -130,9 +134,9 @@
                 </div>
                 <div id="documents-results" class="table-scroll"></div>
                 <pre id="documents-json" class="json-output" tabindex="0" aria-label="JSON document results" hidden></pre>
-                <div id="documents-empty" class="workspace-empty" hidden><h4>No matching sample documents</h4><p>Change the filter or use {} to show all 75 sample documents in this collection.</p></div>
+                <div id="documents-empty" class="workspace-empty" hidden><h4>No matching sample documents</h4><p id="documents-empty-hint">Change the filter or use {} to show all 75 sample documents in this collection.</p></div>
                 <section id="document-inspector" class="document-inspector" aria-labelledby="inspector-title" hidden><div class="list-heading"><h4 id="inspector-title">Document details</h4><button id="close-inspector" class="text-button">Close document details</button></div><pre id="document-detail" class="json-output" tabindex="0"></pre></section>
-                <p class="workspace-footnote">75 generated documents per collection, independent of dashboard counts. No editing, import, export or real reads. Query Insights performance analysis is a separate, unexplored tab in the reference.</p>
+                <p class="workspace-footnote">Original sample collections have 75 generated documents, independent of dashboard counts; newly created collections are empty unless sample documents are pasted into them. No document editing, import, export or real reads. Query Insights performance analysis is a separate, unexplored tab in the reference.</p>
               </section>
               <section id="terminal-workspace" class="workspace-content terminal-workspace" aria-labelledby="terminal-title" hidden>
                 <div class="tool-breadcrumb"><button id="terminal-back" class="text-button">Back to overview</button><span>/ Terminal</span></div>
@@ -187,12 +191,32 @@
                   <p>A browser cannot open a MongoDB connection. Production would send the username and password over HTTPS to an approved broker that creates a driver session held only in volatile memory for a bounded time, bound to this user, tenant and cluster. Scripts would be sent to that broker, evaluated with the mongosh engine over the Node driver (as the VS Code extension does) and returned as sanitized, size-limited results. The editor and result views here would stay the same; only the simulated worker is replaced.</p>
                   <p>Production also needs TLS with certificate validation, private-network support, authorization and server-side timeouts for every run, cancellation, revocation on disconnect or expiry, curated errors, and a write warning or read-only mode because a real script can change data. The portal never stores or displays a password or connection string.</p>
                 </details>
-                <p class="workspace-footnote">Sample data: 75 generated documents per collection. The simulated engine covers common find, aggregate, update and delete operations, not the full MongoDB API. Cancelling or timing out stops the runtime and resets simulated changes.</p>
+                <p class="workspace-footnote">Sample data: 75 generated documents per original collection; newly created collections start empty. Collection paste copies sample documents and indexes into the session inventory. The simulated engine covers common operations, not the full MongoDB API. Stopping the runtime resets script changes, not completed inventory pastes.</p>
               </section>
             </div>
           </div>
         </div>
         <div class="playground-footer"><span id="updated-at">No database session</span><span>Sample data / simulated exploration</span></div>
+        <div id="resource-menu" class="resource-menu" popover="auto" role="menu" aria-label="Resource actions"></div>
+        <dialog id="resource-dialog" class="resource-dialog" aria-labelledby="resource-dialog-title" aria-describedby="resource-dialog-description">
+          <form id="resource-form" novalidate>
+            <header class="resource-dialog-header"><h2 id="resource-dialog-title"></h2><button id="resource-close" class="secondary-button" type="button" aria-label="Close resource dialog">&#10005;</button></header>
+            <div class="resource-dialog-body">
+              <span class="tool-tag">SIMULATED / SESSION ONLY</span>
+              <p id="resource-dialog-description"></p>
+              <div class="field"><label>Cluster</label><p>docdb-commerce-demo</p></div>
+              <div id="resource-database-field" class="field"><label for="resource-database">Existing database *</label><select id="resource-database"></select></div>
+              <div id="resource-name-field" class="field"><label id="resource-name-label" for="resource-name">Database name *</label><input id="resource-name" maxlength="63" autocomplete="off" spellcheck="false" aria-describedby="resource-name-hint"><small id="resource-name-hint">Prototype names: 1-63 letters, numbers, underscores or hyphens. Production naming rules are not validated.</small></div>
+              <div id="resource-first-field" class="field"><label for="resource-first">First collection name *</label><input id="resource-first" maxlength="63" autocomplete="off" spellcheck="false" aria-describedby="resource-name-hint"></div>
+              <div id="resource-confirm-field" class="field"><p id="resource-delete-warning" class="message warning"></p><label id="resource-confirm-label" for="resource-confirm"></label><input id="resource-confirm" autocomplete="off" spellcheck="false"></div>
+              <section id="resource-copy-summary" class="resource-copy-summary" aria-label="Collection paste details" hidden><h3>Copied collection</h3><p id="resource-copy-source"></p><p id="resource-copy-target"></p><p id="resource-copy-scope"></p><ul id="resource-copy-indexes" aria-label="Copied synthetic indexes"></ul><p id="resource-copy-impact"></p></section>
+              <div id="resource-error" class="message error" role="alert" hidden></div>
+              <p id="resource-progress" role="status" hidden><span class="spinner" aria-hidden="true"></span> Applying simulated change...</p>
+              <div class="mutation-demo-control"><label for="resource-outcome">Prototype outcome (simulation only)</label><select id="resource-outcome"></select></div>
+            </div>
+            <footer class="resource-dialog-footer"><button id="resource-submit" class="primary-button" type="submit"></button><button id="resource-cancel" class="secondary-button" type="button">Cancel</button></footer>
+          </form>
+        </dialog>
       </section>
       <p class="design-caption">Fluent UI v9-inspired native HTML controls, not Fluent React components. Terminal and document reads are simulations; the Query Playground runs scripts in a restricted worker against sample data only. Real database execution remains out of scope.</p>
       <details class="review-controls">
@@ -200,6 +224,7 @@
         <div class="review-controls-body">
           <div><label for="presentation">Connection presentation</label><select id="presentation"><option value="obscured">Blurred Playground + scoped overlay</option><option value="inline">Inline connection panel (alternative)</option></select></div>
           <div><label for="scenario">Next connection or data operation outcome</label><select id="scenario"><option value="success">Success</option><option value="auth">Rejected credentials</option><option value="network">Network failure</option><option value="empty">No accessible databases</option><option value="partial">Partial statistics</option><option value="collections-error">Collection listing denied</option><option value="read-denied">Document / terminal read denied</option></select></div>
+          <div><label for="mutation-outcome">Next create / delete / paste outcome</label><select id="mutation-outcome"><option value="success">Success</option><option value="denied">Write permission denied</option><option value="network">Network failure</option></select></div>
           <div class="review-buttons"><button id="expire" class="secondary-button" disabled>Expire session</button><button id="lose-connection" class="secondary-button" disabled>Lose connection</button><button id="reset" class="secondary-button">Reset demo</button></div>
           <p>Demo expiry: 5 minutes idle / 15 minutes maximum. Leaving for Overview ends this demo session. Neither timing nor blade-navigation policy is approved for production.</p>
           <p>Blur is visual decoration, not a security control. The background contains only synthetic sample databases and the ready-to-explore workspace, never authenticated database data.</p>

@@ -39,12 +39,18 @@
     query: null,
     script: "",
     scriptGenerated: "",
+    mutation: null,
+    nextDatabaseId: names.length,
+    nextCollectionId: collectionNames.length,
+    inventoryChanged: false,
+    copiedCollection: null,
   };
   const dbMethodNames = new Set(["getCollection", "getCollectionNames", "getSiblingDB", "getName", "stats", "createCollection"]);
   const queryTimeout = 5000;
   const maxScriptLength = 50000;
   let queryEditor = null;
   let queryEditorLoading = null;
+  let resourceMenuOpener = null;
 
   function icon(name) {
     return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -78,12 +84,25 @@
   }
 
   function clearSession() {
+    closeResourceDialog(false);
+    byId("resource-menu").hidePopover();
+    byId("resource-menu").replaceChildren();
+    resourceMenuOpener = null;
     cancelPending();
     resetTools();
     clearTimeout(state.expiryTimer);
     state.expiryTimer = null;
     state.session = false;
     state.catalog = null;
+    state.nextDatabaseId = names.length;
+    state.nextCollectionId = collectionNames.length;
+    state.inventoryChanged = false;
+    state.copiedCollection = null;
+    byId("collection-copy-status").textContent = "";
+    byId("collection-copy-status").hidden = true;
+    state.message = "";
+    byId("operation-message").textContent = "";
+    byId("operation-message").hidden = true;
     state.selection = null;
     state.expanded.clear();
     state.loaded.clear();
@@ -246,13 +265,26 @@
   }
 
   function sampleDocuments(db, collection) {
-    return Array.from({ length: 75 }, (_, index) => ({
+    if (collection.sampleRows) return structuredClone(collection.sampleRows);
+    return Array.from({ length: collection.created ? 0 : 75 }, (_, index) => ({
       _id: index + 1,
       phase: 1 + (index + db.id + collection.id) % 3,
       seed: index % 2 === 0,
       v: (db.id + 1) * 1000 + (collection.id + 1) * 100 + index + 1,
     }));
   }
+
+  function collectionIndexes(collection) {
+    if (collection.indexDefinitions) return structuredClone(collection.indexDefinitions);
+    if (collection.indexes === null) return null;
+    const fields = ["_id", "phase", "seed", "v", "phase", "seed"];
+    return Array.from({ length: collection.indexes }, (_, index) => ({
+      name: index === 0 ? "_id_" : `sample_index_${index}`,
+      key: { [fields[index]]: 1 },
+    }));
+  }
+
+  const sampleSize = (items) => items.length ? new TextEncoder().encode(JSON.stringify(items)).length / 1000000 : 0;
 
   function parseFilter(text) {
     if (text.length > 2000) return { error: "Keep the sample JSON filter within 2,000 characters." };
@@ -349,6 +381,7 @@
     const docs = state.documents;
     const rows = docs.rows || [];
     const pageRows = rows.slice(docs.page * docs.pageSize, (docs.page + 1) * docs.pageSize);
+    const generatedCount = sampleDocuments(docs.db, docs.collection).length;
     const focusedId = byId("documents-results").contains(document.activeElement) ? document.activeElement.dataset.document : null;
     byId("documents-results").hidden = docs.format !== "table" || !rows.length;
     byId("documents-json").hidden = docs.format !== "json" || !rows.length;
@@ -364,8 +397,9 @@
     byId("documents-next").disabled = docs.busy || (docs.page + 1) * docs.pageSize >= rows.length;
     byId("documents-page-size").disabled = docs.busy;
     byId("documents-status").textContent = docs.rows === null
-      ? docs.busy ? "Loading the collection's 75-document sample..." : "No successful document read yet."
-      : `${docs.busy || docs.error ? "Last successful results: " : ""}${rows.length ? docs.page * docs.pageSize + 1 : 0}-${Math.min(rows.length, (docs.page + 1) * docs.pageSize)} of ${rows.length} matching sample documents / 75 generated in this collection.`;
+      ? docs.busy ? "Loading sample documents..." : "No successful document read yet."
+      : `${docs.busy || docs.error ? "Last successful results: " : ""}${rows.length ? docs.page * docs.pageSize + 1 : 0}-${Math.min(rows.length, (docs.page + 1) * docs.pageSize)} of ${rows.length} matching sample documents / ${generatedCount} sample documents in this collection.`;
+    byId("documents-empty-hint").textContent = generatedCount ? `Change the filter or use {} to show all ${generatedCount} sample documents in this collection.` : "This collection is empty. No sample documents have been added.";
     const selected = rows.find((item) => item._id === docs.selected);
     byId("document-inspector").hidden = !selected || docs.format !== "table";
     byId("document-detail").textContent = selected ? JSON.stringify(selected, null, 2) : "";
@@ -627,7 +661,7 @@
     if (!terminal.db) return { error: "Choose a database context first with use <database>, or open a database or collection terminal." };
     if (listing) {
       if (state.outcome === "collections-error") return { error: "Collection listing is denied in this simulated scenario. No collection results were loaded." };
-      return { label: command, output: terminal.db.collections.map((item) => item.name).join("\n") };
+      return { label: command, output: terminal.db.collections.map((item) => item.name).join("\n") || "No collections in this database." };
     }
     if (command === "db.stats()") return { label: "db.stats()", output: JSON.stringify({ database: terminal.db.name, collections: terminal.db.collections.length, ...totals(terminal.db.collections), simulated: true }, null, 2) };
     const collection = terminal.db.collections.find((item) => item.name === (find[1] || find[2]));
@@ -689,6 +723,262 @@
       }).join("")}</tbody></table></div><p class="workspace-footnote">Synthetic totals describe this demo's accessible scope, not the reference cluster. No first-20 limit is carried into this proposal. Production listing needs complete pagination and permission-aware results.</p>`;
   }
 
+  function resourceMenuButton(dbId = null, collectionId = null) {
+    const db = state.catalog?.find((item) => item.id === dbId);
+    const collection = db?.collections.find((item) => item.id === collectionId);
+    const label = collection ? `Collection actions for ${db.name}.${collection.name}` : db ? `Database actions for ${db.name}` : "Cluster actions";
+    return `<button class="node-action" data-action="resource-menu"${db ? ` data-db="${dbId}"` : ""}${collection ? ` data-collection="${collectionId}"` : ""} aria-label="${esc(label)}" aria-haspopup="menu" data-focus="menu-${dbId}-${collectionId}">&#8943;</button>`;
+  }
+
+  function showResourceMenu(button) {
+    resourceMenuOpener = button;
+    const db = button.dataset.db;
+    const collection = button.dataset.collection;
+    const context = `${db === undefined ? "" : ` data-db="${db}"`}${collection === undefined ? "" : ` data-collection="${collection}"`}`;
+    const menu = byId("resource-menu");
+    const item = (action, label, destructive = false, disabled = false) => `<button role="menuitem" data-action="${action}"${context}${destructive ? ' class="destructive"' : ""}${disabled ? ' disabled title="Copy a collection first in this session"' : ""}>${label}</button>`;
+    const paste = () => item("paste-collection", "Paste collection...", false, !state.copiedCollection);
+    menu.innerHTML = collection !== undefined ? `${item("copy-collection", "Copy collection")}${paste()}${item("delete-collection", "Delete collection...", true)}`
+      : `${db === undefined ? item("create-database", "Create database") : ""}${item("create-collection", "Create collection")}${db === undefined ? "" : `${paste()}${item("delete-database", "Delete database...", true)}`}`;
+    menu.showPopover();
+    const rect = button.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(rect.bottom, innerHeight - menu.offsetHeight - 8))}px`;
+    menu.querySelector("button").focus();
+  }
+
+  function copyCollection(dbId, collectionId) {
+    if (!checkSession() || state.phase === "refreshing") return;
+    byId("resource-menu").hidePopover();
+    const context = namespace(dbId, collectionId);
+    const outcome = byId("scenario").value;
+    if (outcome === "auth") {
+      invalidate("expired", "The simulated database authentication expired. Copied collection data was cleared. Reconnect to copy again.");
+      return;
+    }
+    const indexes = context.collection ? collectionIndexes(context.collection) : null;
+    const error = context.error || (!context.collection ? "Select a source collection." : "")
+      || (outcome === "read-denied" ? "Read permission denied (simulated)." : "")
+      || (outcome === "network" ? "Network failure (simulated)." : "")
+      || (indexes === null ? "Index information is unavailable. Refresh with Success selected before copying documents and indexes." : "");
+    if (error) state.message = `Copy failed. ${error} Any previous copied snapshot is unchanged.`;
+    else {
+      state.copiedCollection = {
+        dbId, collectionId, name: context.collection.name,
+        source: `${context.db.name}.${context.collection.name}`,
+        documents: sampleDocuments(context.db, context.collection),
+        indexes,
+      };
+      state.message = `Copied ${state.copiedCollection.source}: ${state.copiedCollection.documents.length} sample documents and ${indexes.length} synthetic index definitions. Choose Paste collection from a target database or collection menu. Nothing was copied to the system clipboard.`;
+    }
+    const focusKey = resourceMenuOpener?.dataset.focus;
+    render();
+    const target = focusKey ? byId("database-list").querySelector(`[data-focus="${focusKey}"]`) : null;
+    (target || byId("workspace-content")).focus();
+    announce(state.message);
+  }
+
+  function closeResourceDialog(restoreFocus = true) {
+    const mutation = state.mutation;
+    state.mutation = null;
+    if (byId("resource-dialog").open) byId("resource-dialog").close();
+    byId("resource-form").reset();
+    byId("resource-form").removeAttribute("aria-busy");
+    byId("resource-error").textContent = "";
+    byId("resource-database").replaceChildren();
+    ["resource-dialog-title", "resource-dialog-description", "resource-delete-warning", "resource-confirm-label", "resource-copy-source", "resource-copy-target", "resource-copy-scope", "resource-copy-impact", "resource-copy-indexes"].forEach((id) => { byId(id).textContent = ""; });
+    if (restoreFocus && mutation) {
+      const target = mutation.opener?.isConnected ? mutation.opener : byId("workspace-content");
+      target.focus();
+    }
+  }
+
+  function openResourceDialog(action, dbId, collectionId, opener) {
+    if (!checkSession() || state.phase === "refreshing") return;
+    const db = state.catalog.find((item) => item.id === dbId);
+    const collection = db?.collections.find((item) => item.id === collectionId);
+    const deleting = action.startsWith("delete");
+    const pasting = action === "paste-collection";
+    if ((deleting && (!db || (action === "delete-collection" && !collection))) || (dbId !== null && !db)) {
+      state.message = "This resource is no longer available. Select another resource.";
+      render();
+      announce(state.message);
+      return;
+    }
+    if (pasting && !state.copiedCollection) {
+      state.message = "Copy a source collection first. Copied data is available only in the current session.";
+      render();
+      announce(state.message);
+      return;
+    }
+    byId("resource-menu").hidePopover();
+    const databaseCreation = action === "create-database";
+    const title = { "create-database": "Create database", "create-collection": "Create collection", "delete-database": "Delete database", "delete-collection": "Delete collection", "paste-collection": "Paste collection" }[action];
+    state.mutation = { action, dbId, collectionId, name: collection?.name || db?.name, snapshot: pasting ? state.copiedCollection : null, opener: byId("resource-menu").contains(opener) ? resourceMenuOpener : opener, busy: false };
+    const dialog = byId("resource-dialog");
+    byId("resource-form").reset();
+    dialog.classList.toggle("is-delete", deleting);
+    byId("resource-dialog-title").textContent = title;
+    byId("resource-dialog-description").textContent = pasting ? "Review the source snapshot and target. This changes only the simulated session inventory, never a real database." : deleting
+      ? `Target: ${collection ? `${db.name}.${collection.name}` : db.name}. This only changes the simulated inventory.`
+      : databaseCreation ? "Create a database together with its first empty collection. No real database is changed."
+        : "Create an empty collection in an existing database. No real database is changed.";
+    byId("resource-database-field").hidden = databaseCreation || deleting || pasting;
+    const select = byId("resource-database");
+    select.removeAttribute("aria-invalid");
+    select.replaceChildren(new Option("Select an existing database", ""), ...state.catalog.map((item) => new Option(item.name, String(item.id))));
+    select.value = db ? String(db.id) : "";
+    select.disabled = Boolean(db);
+    byId("resource-name-field").hidden = deleting || pasting;
+    byId("resource-name-label").textContent = databaseCreation ? "Database name *" : "Collection name *";
+    byId("resource-first-field").hidden = !databaseCreation;
+    byId("resource-confirm-field").hidden = !deleting;
+    byId("resource-copy-summary").hidden = !pasting;
+    if (pasting) {
+      const snapshot = state.mutation.snapshot;
+      byId("resource-copy-source").textContent = `Source: ${snapshot.source} (snapshot taken at Copy).`;
+      byId("resource-copy-target").textContent = `Target: ${db.name}.${collection?.name || snapshot.name}`;
+      byId("resource-copy-scope").textContent = `${snapshot.documents.length} sample documents and ${snapshot.indexes.length} synthetic index definitions. Original dashboard counts are not copied as document data.`;
+      byId("resource-copy-indexes").replaceChildren(...snapshot.indexes.map((index) => {
+        const item = document.createElement("li");
+        item.textContent = `${index.name}: ${JSON.stringify(index.key)}`;
+        return item;
+      }));
+      byId("resource-copy-impact").textContent = collection
+        ? "Append documents and add missing compatible indexes. Existing documents stay intact. Duplicate _id values or conflicting index definitions reject the entire simulated paste; nothing is overwritten."
+        : "Create a new collection using the source name automatically. An existing collection with that name blocks paste; it is never overwritten. To append, use Paste collection on the existing collection instead.";
+    }
+    byId("resource-delete-warning").textContent = action === "delete-database"
+      ? "Deleting this database removes all its collections, documents and indexes. This cannot be undone."
+      : "Deleting this collection removes all its documents and indexes. This cannot be undone.";
+    byId("resource-confirm-label").textContent = `Type ${state.mutation.name || ""} to confirm`;
+    byId("resource-error").hidden = true;
+    byId("resource-progress").hidden = true;
+    byId("resource-outcome").replaceChildren(...Array.from(byId("mutation-outcome").options, (option) => new Option(option.text, option.value)));
+    byId("resource-outcome").value = byId("mutation-outcome").value;
+    byId("resource-submit").textContent = title;
+    byId("resource-submit").classList.toggle("danger-button", deleting);
+    byId("resource-submit").disabled = deleting;
+    ["resource-name", "resource-first", "resource-confirm"].forEach((id) => {
+      byId(id).disabled = false;
+      byId(id).removeAttribute("aria-invalid");
+    });
+    dialog.showModal();
+    byId(pasting ? "resource-submit" : deleting ? "resource-confirm" : !databaseCreation && !db ? "resource-database" : "resource-name").focus();
+  }
+
+  function submitResource(event) {
+    event.preventDefault();
+    const mutation = state.mutation;
+    if (!checkSession() || !mutation || mutation.busy) return;
+    const { action } = mutation;
+    const deleting = action.startsWith("delete");
+    const db = state.catalog.find((item) => item.id === (mutation.dbId ?? Number(byId("resource-database").value)));
+    const name = byId("resource-name").value;
+    const first = byId("resource-first").value;
+    const fail = (message, field) => {
+      byId("resource-error").textContent = message;
+      byId("resource-error").hidden = false;
+      if (field) { byId(field).setAttribute("aria-invalid", "true"); byId(field).focus(); }
+    };
+    const validName = (value) => /^[A-Za-z0-9_-]{1,63}$/.test(value);
+    let pastePlan = null;
+    if (action === "paste-collection") {
+      const snapshot = mutation.snapshot;
+      const target = db?.collections.find((item) => item.id === mutation.collectionId);
+      if (!db || (mutation.collectionId !== null && !target)) return fail("The target is no longer available. Cancel and select another target.");
+      if (!target && db.collections.some((item) => item.name === snapshot.name)) return fail("A collection with the source name already exists. Nothing changed. Use Paste collection on that existing collection to append.");
+      if (target && db.id === snapshot.dbId && target.id === snapshot.collectionId) return fail("The source and target are the same collection. Choose a different target.");
+      const rows = target ? sampleDocuments(db, target) : [];
+      const indexes = target ? collectionIndexes(target) : [];
+      if (indexes === null) return fail("Target index information is unavailable. Refresh with Success selected and retry.");
+      const ids = new Set(rows.map((row) => JSON.stringify(row._id)));
+      if (snapshot.documents.some((row) => ids.has(JSON.stringify(row._id)))) return fail("Duplicate _id values conflict with existing documents. Nothing was appended or overwritten. Choose an empty or non-conflicting target.");
+      const mergedIndexes = [...indexes];
+      for (const index of snapshot.indexes) {
+        const existing = mergedIndexes.find((item) => item.name === index.name);
+        if (existing && JSON.stringify(existing.key) !== JSON.stringify(index.key)) return fail(`Index ${index.name} conflicts with the target definition. Nothing changed.`);
+        if (!existing) mergedIndexes.push(index);
+      }
+      pastePlan = { target, rows: [...rows, ...snapshot.documents], indexes: mergedIndexes };
+    } else if (deleting) {
+      if (byId("resource-confirm").value !== mutation.name) return fail("Type the resource name exactly to confirm deletion.", "resource-confirm");
+    } else {
+      if (!validName(name)) return fail("Use 1-63 letters, numbers, underscores or hyphens.", "resource-name");
+      if (action === "create-database") {
+        if (!validName(first)) return fail("Enter a valid first collection name.", "resource-first");
+        if (state.catalog.some((item) => item.name.toLowerCase() === name.toLowerCase())) return fail("A database with that name already exists in this simulated scope.", "resource-name");
+      } else {
+        if (!byId("resource-database").value || !db) return fail(state.catalog.length ? "Select an existing database." : "No existing database is available. Cancel and use Create database first.", "resource-database");
+        if (db.collections.some((item) => item.name === name)) return fail("A collection with that name already exists in this database.", "resource-name");
+      }
+    }
+    mutation.busy = true;
+    byId("resource-submit").disabled = true;
+    ["resource-name", "resource-first", "resource-confirm", "resource-database"].forEach((id) => { byId(id).disabled = true; });
+    byId("resource-error").hidden = true;
+    byId("resource-progress").hidden = false;
+    byId("resource-form").setAttribute("aria-busy", "true");
+    const outcome = byId("mutation-outcome").value;
+    later(() => {
+      if (!checkSession() || state.mutation !== mutation) return;
+      mutation.busy = false;
+      byId("resource-form").removeAttribute("aria-busy");
+      byId("resource-progress").hidden = true;
+      if (outcome !== "success") {
+        byId("resource-submit").disabled = false;
+        ["resource-name", "resource-first", "resource-confirm"].forEach((id) => { byId(id).disabled = false; });
+        byId("resource-database").disabled = mutation.dbId !== null;
+        fail(outcome === "denied" ? "Write permission denied (simulated). Nothing changed. Change Prototype outcome below to Success and retry." : "Network failure (simulated). Nothing changed. Change Prototype outcome below to Success and retry.");
+        return;
+      }
+      resetTools();
+      const newCollection = (collectionName) => ({ id: state.nextCollectionId++, name: collectionName, documents: 0, storage: 0, indexes: 0, indexSize: 0, created: true });
+      if (action === "create-database") {
+        const collection = newCollection(first);
+        const database = { id: state.nextDatabaseId++, name, collections: [collection] };
+        state.catalog.push(database);
+        state.selection = { db: database.id, collection: collection.id };
+      } else if (action === "create-collection") {
+        const collection = newCollection(name);
+        db.collections.push(collection);
+        state.selection = { db: db.id, collection: collection.id };
+      } else if (action === "paste-collection") {
+        const collection = pastePlan.target || newCollection(mutation.snapshot.name);
+        collection.sampleRows = structuredClone(pastePlan.rows);
+        collection.indexDefinitions = structuredClone(pastePlan.indexes);
+        collection.documents += mutation.snapshot.documents.length;
+        collection.storage += mutation.snapshot.documents.length ? sampleSize(mutation.snapshot.documents) : 0;
+        collection.indexes = pastePlan.indexes.length;
+        collection.indexSize = sampleSize(pastePlan.indexes);
+        if (!pastePlan.target) db.collections.push(collection);
+        state.selection = { db: db.id, collection: collection.id };
+      } else if (action === "delete-database") {
+        state.catalog = state.catalog.filter((item) => item.id !== mutation.dbId);
+        state.expanded.delete(mutation.dbId);
+        state.loaded.delete(mutation.dbId);
+        state.denied.delete(mutation.dbId);
+        state.selection = null;
+      } else {
+        db.collections = db.collections.filter((item) => item.id !== mutation.collectionId);
+        state.selection = { db: db.id, collection: null };
+      }
+      if (state.selection) {
+        state.expanded.add(state.selection.db);
+        state.loaded.add(state.selection.db);
+        state.denied.delete(state.selection.db);
+      }
+      byId("database-filter").value = "";
+      state.inventoryChanged = true;
+      state.updated = new Date();
+      state.message = `${byId("resource-dialog-title").textContent} completed (simulated). Changes last until disconnect, expiry or Reset demo.`;
+      closeResourceDialog(false);
+      render();
+      byId("workspace-content").focus();
+      announce(state.message);
+    }, 650);
+  }
+
   function renderPreview() {
     const catalog = sampleCatalog("success");
     byId("restricted-preview").innerHTML = `<div class="connected-layout">
@@ -722,9 +1012,9 @@
       if (expanded) {
         if (state.loading.has(db.id)) children = '<li class="tree-message" role="status">Loading collections...</li>';
         else if (state.denied.has(db.id)) children = `<li class="tree-message">Collection listing denied.<button class="text-button" data-action="retry" data-db="${db.id}" data-focus="retry-${db.id}">Retry ${db.name}</button></li>`;
-        else if (state.loaded.has(db.id)) children = db.collections.map((collection) => `<li class="collection-row"><button class="collection-button" data-action="collection" data-db="${db.id}" data-collection="${collection.id}" data-focus="collection-${db.id}-${collection.id}"${state.selection?.db === db.id && state.selection.collection === collection.id ? ' aria-current="true"' : ""}>${icon("grid")}<span class="node-name">${collection.name}</span></button><button class="node-action" data-action="documents" data-db="${db.id}" data-collection="${collection.id}" data-focus="documents-${db.id}-${collection.id}" aria-label="Open documents for ${db.name}.${collection.name}" title="Open documents">${icon("document")}</button><button class="node-action" data-action="terminal" data-db="${db.id}" data-collection="${collection.id}" data-focus="terminal-${db.id}-${collection.id}" aria-label="Open terminal for collection ${db.name}.${collection.name}" title="Open collection terminal">${icon("play")}</button></li>`).join("");
+        else if (state.loaded.has(db.id)) children = db.collections.length ? db.collections.map((collection) => `<li class="collection-row"><button class="collection-button" data-action="collection" data-db="${db.id}" data-collection="${collection.id}" data-focus="collection-${db.id}-${collection.id}"${state.selection?.db === db.id && state.selection.collection === collection.id ? ' aria-current="true"' : ""}>${icon("grid")}<span class="node-name">${collection.name}</span></button><button class="node-action" data-action="documents" data-db="${db.id}" data-collection="${collection.id}" data-focus="documents-${db.id}-${collection.id}" aria-label="Open documents for ${db.name}.${collection.name}" title="Open documents">${icon("document")}</button><button class="node-action" data-action="terminal" data-db="${db.id}" data-collection="${collection.id}" data-focus="terminal-${db.id}-${collection.id}" aria-label="Open terminal for collection ${db.name}.${collection.name}" title="Open collection terminal">${icon("play")}</button>${resourceMenuButton(db.id, collection.id)}</li>`).join("") : '<li class="tree-message">No collections. Use Create collection to add one.</li>';
       }
-      return `<li><div class="database-row"><button class="disclosure" data-action="expand" data-db="${db.id}" data-focus="expand-${db.id}" aria-expanded="${expanded}" aria-controls="collections-${db.id}" aria-label="${expanded ? "Collapse" : "Expand"} ${db.name}">${icon("chevron")}</button><button class="database-button" data-action="database" data-db="${db.id}" data-focus="database-${db.id}" title="${db.name}"${selectedDb ? ' aria-current="true"' : ""}>${icon("db")}<span class="node-name">${db.name}</span><span class="node-count" aria-label="${db.collections.length} collections">${db.collections.length}</span></button><button class="node-action" data-action="terminal" data-db="${db.id}" data-focus="terminal-${db.id}" aria-label="Open terminal for database ${db.name}" title="Open database terminal">${icon("play")}</button></div><ul id="collections-${db.id}" class="collection-list"${expanded ? "" : " hidden"}>${children}</ul></li>`;
+      return `<li><div class="database-row"><button class="disclosure" data-action="expand" data-db="${db.id}" data-focus="expand-${db.id}" aria-expanded="${expanded}" aria-controls="collections-${db.id}" aria-label="${expanded ? "Collapse" : "Expand"} ${db.name}">${icon("chevron")}</button><button class="database-button" data-action="database" data-db="${db.id}" data-focus="database-${db.id}" title="${db.name}"${selectedDb ? ' aria-current="true"' : ""}>${icon("db")}<span class="node-name">${db.name}</span><span class="node-count" aria-label="${db.collections.length} collections">${db.collections.length}</span></button><button class="node-action" data-action="terminal" data-db="${db.id}" data-focus="terminal-${db.id}" aria-label="Open terminal for database ${db.name}" title="Open database terminal">${icon("play")}</button>${resourceMenuButton(db.id)}</div><ul id="collections-${db.id}" class="collection-list"${expanded ? "" : " hidden"}>${children}</ul></li>`;
     }).join("");
     if (focusKey) {
       const target = byId("database-list").querySelector(`[data-focus="${focusKey}"]`)
@@ -741,7 +1031,7 @@
   function renderWorkspace() {
     const workspace = byId("workspace-content");
     if (!state.catalog.length) {
-      workspace.innerHTML = `<div class="workspace-empty">${icon("db")}<h3>No accessible databases</h3><p>This simulated identity has no visible databases. This does not confirm that the cluster is empty. Verify database permissions or disconnect and use another identity.</p><button class="secondary-button" data-action="refresh">Refresh databases</button></div>`;
+      workspace.innerHTML = `<div class="workspace-empty">${icon("db")}<h3>No accessible databases</h3><p>This simulated identity has no visible databases. This does not confirm that the cluster is empty. Create a simulated database above, verify database permissions or disconnect and use another identity.</p><button class="secondary-button" data-action="refresh">Refresh databases</button></div>`;
       return;
     }
     if (!state.selection) {
@@ -753,10 +1043,10 @@
     const stats = collection || totals(db.collections);
     workspace.innerHTML = `<div class="selection-path"><button class="text-button" data-action="home">All databases</button><span>/</span>${collection ? `<button class="text-button" data-action="database" data-db="${db.id}">${db.name}</button><span>/ ${collection.name}</span>` : `<span>${db.name}</span>`}</div>
       <h3>${collection ? collection.name : db.name}</h3><p>${collection ? `Collection in ${db.name}` : "Database overview"} <span aria-hidden="true">/</span> Sample data</p>
-      <div class="namespace-actions">${collection ? `<button class="primary-button" data-action="documents" data-db="${db.id}" data-collection="${collection.id}">${icon("document")}Open documents</button>` : ""}<button class="secondary-button" data-action="terminal" data-db="${db.id}"${collection ? ` data-collection="${collection.id}"` : ""}>${icon("play")}Open ${collection ? "collection" : "database"} terminal</button></div>
+      <div class="namespace-actions">${collection ? `<button class="primary-button" data-action="documents" data-db="${db.id}" data-collection="${collection.id}">${icon("document")}Open documents</button>` : `<button class="primary-button" data-action="create-collection" data-db="${db.id}">+ Create collection</button>`}<button class="secondary-button" data-action="terminal" data-db="${db.id}"${collection ? ` data-collection="${collection.id}"` : ""}>${icon("play")}Open ${collection ? "collection" : "database"} terminal</button>${resourceMenuButton(db.id, collection?.id ?? null)}</div>
       <dl class="summary-cards">${card("Storage used", size(stats.storage))}${card("Documents", count(stats.documents))}${card("Indexes", count(stats.indexes))}${card("Index size", size(stats.indexSize))}</dl>`;
     if (collection) {
-      workspace.insertAdjacentHTML("beforeend", `<h4>Collection information</h4><dl class="detail-facts"><div><dt>Database</dt><dd>${db.name}</dd></div><div><dt>Collection</dt><dd>${collection.name}</dd></div><div><dt>Connection</dt><dd>${state.stale ? "Health unconfirmed (simulated)" : "Connected (simulated)"}</dd></div><div><dt>Prototype scope</dt><dd>Read-only sample documents, statistics and terminal</dd></div></dl><p class="workspace-footnote">Open documents to filter and inspect a 75-document synthetic preview, or start a terminal in this collection's context. Real execution, writes, index management and Query Insights performance analysis are not implemented.</p>`);
+      workspace.insertAdjacentHTML("beforeend", `<h4>Collection information</h4><dl class="detail-facts"><div><dt>Database</dt><dd>${db.name}</dd></div><div><dt>Collection</dt><dd>${collection.name}</dd></div><div><dt>Connection</dt><dd>${state.stale ? "Health unconfirmed (simulated)" : "Connected (simulated)"}</dd></div><div><dt>Prototype scope</dt><dd>Simulated inventory, documents, statistics and terminal</dd></div></dl><p class="workspace-footnote">${collection.sampleRows ? `This collection contains ${collection.sampleRows.length} sample documents after paste.` : collection.created ? "This newly created collection is empty." : "Open documents to filter and inspect a 75-document synthetic preview."} Real database execution, index management and Query Insights performance analysis are not implemented.</p>`);
     } else if (state.loading.has(db.id)) {
       workspace.insertAdjacentHTML("beforeend", '<div class="workspace-loading" role="status"><span class="spinner" aria-hidden="true"></span>Loading collections...</div>');
     } else if (state.denied.has(db.id)) {
@@ -774,6 +1064,7 @@
     byId("refresh").disabled = !state.session || busy;
     byId("cluster-terminal").disabled = !state.session || busy;
     byId("query-playground").disabled = !state.session || busy;
+    ["create-database", "create-collection", "cluster-actions"].forEach((id) => { byId(id).disabled = !state.session || busy; });
     byId("refresh").querySelector("span").textContent = state.phase === "refreshing" ? "Refreshing..." : "Refresh";
     byId("connect").hidden = state.session || state.phase === "connecting";
     byId("disconnect").hidden = !state.session;
@@ -789,6 +1080,8 @@
     byId("auth-error").textContent = state.error;
     byId("operation-message").hidden = !state.message;
     byId("operation-message").textContent = state.message;
+    byId("collection-copy-status").hidden = !state.copiedCollection;
+    byId("collection-copy-status").textContent = state.copiedCollection ? `Copied: ${state.copiedCollection.source} / ${state.copiedCollection.documents.length} sample documents + ${state.copiedCollection.indexes.length} synthetic indexes. Session-only snapshot; use a target database or collection's overflow menu to paste.` : "";
     byId("connected-layout").setAttribute("aria-busy", String(state.phase === "refreshing"));
     byId("updated-at").textContent = state.updated ? `Last successful update ${state.updated.toLocaleTimeString()} / demo session: 5 min idle, 15 min maximum` : "No database session";
     const obscured = byId("presentation").value === "obscured";
@@ -844,7 +1137,13 @@
       }
       state.phase = "connected";
       state.outcome = outcome;
-      state.catalog = sampleCatalog(outcome);
+      if (!refreshing || !state.inventoryChanged) state.catalog = sampleCatalog(outcome);
+      else {
+        state.catalog.forEach((db) => db.collections.forEach((collection) => {
+          collection.indexes = outcome === "partial" ? null : collection.indexDefinitions ? collection.indexDefinitions.length : collection.created ? 0 : 1 + collection.id;
+          collection.indexSize = outcome === "partial" ? null : collection.indexDefinitions ? sampleSize(collection.indexDefinitions) : collection.created ? 0 : (db.id + 1) * (collection.id + 1) * 0.12;
+        }));
+      }
       state.updated = new Date();
       state.selection = null;
       state.expanded.clear();
@@ -861,6 +1160,8 @@
 
   function refresh() {
     if (!checkSession() || state.phase === "refreshing") return;
+    closeResourceDialog(false);
+    byId("resource-menu").hidePopover();
     cancelPending();
     resetTools();
     state.phase = "refreshing";
@@ -905,9 +1206,21 @@
     const button = event.target.closest("button[data-action]");
     if (!button || !checkSession()) return;
     const action = button.dataset.action;
-    const dbId = Number(button.dataset.db);
+    const dbId = button.dataset.db === undefined ? null : Number(button.dataset.db);
     const collectionId = button.dataset.collection === undefined ? null : Number(button.dataset.collection);
     const fromWorkspace = byId("workspace-content").contains(button);
+    if (action === "resource-menu") {
+      if (state.phase !== "refreshing") showResourceMenu(button);
+      return;
+    }
+    if (action === "copy-collection") {
+      copyCollection(dbId, collectionId);
+      return;
+    }
+    if (["create-database", "create-collection", "delete-database", "delete-collection", "paste-collection"].includes(action)) {
+      openResourceDialog(action, dbId, collectionId, button);
+      return;
+    }
     if (action === "terminal" || action === "documents") {
       openTool(action, dbId, collectionId);
       return;
@@ -940,6 +1253,27 @@
     if (state.selection) announce(`Selected ${action === "collection" ? "collection" : "database"}. Workspace updated.`);
   });
 
+  byId("resource-form").addEventListener("submit", submitResource);
+  byId("resource-outcome").addEventListener("change", () => { byId("mutation-outcome").value = byId("resource-outcome").value; });
+  ["resource-close", "resource-cancel"].forEach((id) => byId(id).addEventListener("click", () => closeResourceDialog()));
+  byId("resource-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closeResourceDialog(); });
+  byId("resource-confirm").addEventListener("input", () => {
+    if (state.mutation && !state.mutation.busy) byId("resource-submit").disabled = byId("resource-confirm").value !== state.mutation.name;
+  });
+  byId("resource-form").addEventListener("input", (event) => event.target.removeAttribute("aria-invalid"));
+  byId("resource-menu").addEventListener("keydown", (event) => {
+    const items = [...byId("resource-menu").querySelectorAll("button:not(:disabled)")];
+    const index = items.indexOf(document.activeElement);
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next].focus();
+    } else if (event.key === "Escape" || event.key === "Tab") {
+      byId("resource-menu").hidePopover();
+      resourceMenuOpener?.focus();
+      if (event.key === "Escape") event.preventDefault();
+    }
+  });
   byId("all-databases").addEventListener("click", () => {
     if (!checkSession()) return;
     resetTools();

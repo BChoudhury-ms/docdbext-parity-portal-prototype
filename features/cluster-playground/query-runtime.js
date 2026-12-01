@@ -295,7 +295,7 @@ window.QueryRuntime = (() => {
       if (!stores.has(key)) {
         const database = catalog.find((item) => item.name === databaseName);
         const collection = database?.collections.find((item) => item.name === collectionName);
-        stores.set(key, database && collection ? seed(database, collection) : []);
+        stores.set(key, collection?.sampleRows ? clone(collection.sampleRows) : database && collection && !collection.created ? seed(database, collection) : []);
       }
       return stores.get(key);
     }
@@ -338,7 +338,10 @@ window.QueryRuntime = (() => {
       replaceOne(filter, replacement) { const index = this.rows.findIndex((item) => matches(item, filter)); if (index >= 0) { const copy = clone(replacement); copy._id = this.rows[index]._id; this.rows[index] = copy; note(); } return { acknowledged: true, matchedCount: index >= 0 ? 1 : 0, modifiedCount: index >= 0 ? 1 : 0 }; }
       deleteOne(filter) { const index = this.rows.findIndex((item) => matches(item, filter)); if (index >= 0) { this.rows.splice(index, 1); note(); } return { acknowledged: true, deletedCount: index >= 0 ? 1 : 0 }; }
       deleteMany(filter) { const keep = this.rows.filter((item) => !matches(item, filter)); const deleted = this.rows.length - keep.length; this.rows.splice(0, this.rows.length, ...keep); if (deleted) note(); return { acknowledged: true, deletedCount: deleted }; }
-      getIndexes() { return [{ v: 2, key: { _id: 1 }, name: "_id_" }]; }
+      getIndexes() {
+        const collection = catalog.find((item) => item.name === this.databaseName)?.collections.find((item) => item.name === this.name);
+        return collection?.indexDefinitions ? clone(collection.indexDefinitions) : [{ v: 2, key: { _id: 1 }, name: "_id_" }];
+      }
       createIndex(keys) { note(); return Object.entries(keys).map(([key, direction]) => `${key}_${direction}`).join("_"); }
       drop() { this.rows.splice(0, this.rows.length); note(); return true; }
     }
@@ -406,7 +409,7 @@ window.QueryRuntime = (() => {
     if (worker) return;
     url = URL.createObjectURL(new Blob([`(${workerMain.toString()})()`], { type: "text/javascript" }));
     worker = new Worker(url);
-    worker.postMessage({ type: "init", catalog: catalog.map((database) => ({ id: database.id, name: database.name, collections: database.collections.map((collection) => ({ id: collection.id, name: collection.name })) })) });
+    worker.postMessage({ type: "init", catalog: catalog.map((database) => ({ id: database.id, name: database.name, collections: database.collections.map((collection) => ({ id: collection.id, name: collection.name, created: Boolean(collection.created), sampleRows: collection.sampleRows, indexDefinitions: collection.indexDefinitions })) })) });
     worker.onmessage = (event) => {
       if (!current || event.data.id !== current.id) return;
       const { resolve, timer } = current;
