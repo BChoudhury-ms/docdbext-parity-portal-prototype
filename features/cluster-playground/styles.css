@@ -146,6 +146,19 @@ textarea[aria-invalid="true"] { border-color: #b10e1e; }
 .terminal-form .primary-button { font-family: "Segoe UI", sans-serif; font-size: 11px; padding: 4px 12px; }
 .terminal-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 15px; font-size: 11px; }
 .terminal-examples button { font: 11px Consolas, monospace; padding: 4px 8px; }
+.query-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.query-database { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 600; }
+.query-database select { width: auto; min-width: 150px; }
+.query-toolbar button { white-space: nowrap; font-size: 11px; }
+.query-editor { height: 250px; border: 1px solid #343434; border-radius: 4px; background: #1e1e1e; overflow: hidden; }
+.query-fallback { height: 100%; min-height: 0; resize: none; border: 0; border-radius: 0; background: #1e1e1e; color: #ededed; font: 13px/1.6 Consolas, monospace; }
+.query-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 14px 0 4px; }
+.query-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 7px 12px; font-size: 12px; color: var(--secondary); }
+.query-tabs button[aria-selected="true"] { border-bottom-color: var(--brand); color: #242424; font-weight: 600; }
+.query-tabs button:focus-visible { outline: 2px solid #005a9e; outline-offset: -2px; }
+.production-note { margin-top: 18px; border: 1px solid var(--border); border-radius: 4px; background: #fafafa; font-size: 11px; }
+.production-note summary { cursor: pointer; padding: 9px 12px; font-weight: 600; }
+.production-note p { margin: 0; padding: 0 12px 10px; color: var(--secondary); line-height: 1.5; }
 .workspace-content h3 { font-size: 21px; font-weight: 600; line-height: 1.3; margin: 7px 0; overflow-wrap: anywhere; }
 .workspace-content h4 { font-size: 13px; margin: 0; font-weight: 600; }
 .workspace-content > p { color: var(--secondary); font-size: 12px; margin: 0 0 21px; }

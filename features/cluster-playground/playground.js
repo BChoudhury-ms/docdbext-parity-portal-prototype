@@ -36,7 +36,15 @@
     documents: null,
     terminal: null,
     toolOperation: 0,
+    query: null,
+    script: "",
+    scriptGenerated: "",
   };
+  const dbMethodNames = new Set(["getCollection", "getCollectionNames", "getSiblingDB", "getName", "stats", "createCollection"]);
+  const queryTimeout = 5000;
+  const maxScriptLength = 50000;
+  let queryEditor = null;
+  let queryEditorLoading = null;
 
   function icon(name) {
     return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -161,13 +169,23 @@
     state.toolOperation += 1;
     if (state.documents) state.documents.busy = false;
     if (state.terminal) state.terminal.busy = false;
+    if (state.query?.busy) {
+      state.query.busy = false;
+      QueryRuntime.cancel();
+    }
   }
 
   function resetTools() {
     cancelToolOperation();
+    // Leaving the tool ends the simulated runtime, so its in-memory data changes are discarded. Script text is kept.
+    QueryRuntime.dispose();
     state.workspaceView = "overview";
     state.documents = null;
     state.terminal = null;
+    state.query = null;
+    ["query-results", "query-json", "query-console", "query-error", "query-status", "query-page", "query-context"].forEach((id) => { byId(id).textContent = ""; });
+    byId("query-error").hidden = true;
+    byId("query-workspace").hidden = true;
     byId("document-filter").value = "{}";
     byId("document-filter").removeAttribute("aria-invalid");
     byId("terminal-command").value = "";
@@ -199,19 +217,31 @@
       return;
     }
     const returnView = state.workspaceView === "documents" && state.documents?.db.id === dbId && state.documents.collection.id === collectionId ? "documents" : "overview";
+    if (view === "query" && !state.catalog.length) {
+      state.message = "No accessible databases are available to query in this demo scope.";
+      render();
+      announce(state.message);
+      return;
+    }
     resetTools();
     state.selection = context.db ? { db: context.db.id, collection: context.collection?.id ?? null } : null;
     if (context.db) state.expanded.add(context.db.id);
     state.workspaceView = view;
     if (view === "terminal") {
       state.terminal = { ...context, busy: false, returnView };
+    } else if (view === "query") {
+      const db = context.db || state.catalog[0];
+      state.query = { db, busy: false, tab: "result", rows: null, value: undefined, kind: "none", total: 0, truncated: false, logs: [], changed: false, error: "", status: "No script has run yet.", page: 0, pageSize: 25, format: "table" };
+      const collection = context.collection || db.collections[0];
+      if (!state.script.trim() || state.script === state.scriptGenerated) setScript(starterScript(db.name, collection?.name || "products"), true);
     } else {
       state.documents = { ...context, filter: "{}", rows: null, page: 0, pageSize: 50, format: "table", selected: null, error: "", invalid: false, busy: false };
     }
     if (context.db) loadCollections(context.db.id);
     render();
-    byId(view === "terminal" ? "terminal-command" : "document-filter").focus();
-    announce(`${view === "terminal" ? "Terminal" : "Documents"} opened for ${context.collection ? `${context.db.name}.${context.collection.name}` : context.db?.name || "the cluster"}. Simulated connection reused.`);
+    if (view === "query") focusQueryEditor();
+    else byId(view === "terminal" ? "terminal-command" : "document-filter").focus();
+    announce(`${{ terminal: "Terminal", documents: "Documents", query: "Query Playground" }[view]} opened for ${context.collection ? `${context.db.name}.${context.collection.name}` : context.db?.name || "the cluster"}. Simulated connection reused.`);
     if (view === "documents") findDocuments();
   }
 
@@ -341,8 +371,189 @@
     byId("document-detail").textContent = selected ? JSON.stringify(selected, null, 2) : "";
   }
 
+  const esc = (value) => String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
+
+  function starterScript(dbName, collectionName) {
+    return `// Query Playground: docdb-commerce-demo / ${dbName}\n//\n// Use Ctrl+Enter to run the current block or Ctrl+Shift+Enter to run the entire file\n// Note: when running multiple statements, only the last result is displayed\n\ndb.getCollection('${collectionName}').find({ phase: 2 })\n`;
+  }
+
+  function setScript(text, generated) {
+    state.script = text;
+    state.scriptGenerated = generated ? text : "";
+    if (queryEditor && queryEditor.getValue() !== text) queryEditor.setValue(text);
+  }
+
+  function collectionInScript(text, db) {
+    if (!db) return null;
+    const named = text.match(/db\.getCollection\(\s*['"]([^'"]+)['"]\s*\)/) || text.match(/\bdb\.([A-Za-z_]\w*)\s*\./);
+    if (!named || dbMethodNames.has(named[1])) return null;
+    return db.collections.find((item) => item.name === named[1]) || null;
+  }
+
+  function blockFor(line) {
+    return QueryEditor.blocksOf(queryEditor.getValue()).find((block) => block.code && line >= block.start && line <= block.end) || null;
+  }
+
+  const queryHost = {
+    get initialValue() { return state.script; },
+    onChange(text) { state.script = text; },
+    onRunBlock: (line) => runQuery("block", line),
+    onRunAll: () => runQuery("all"),
+    onCollectionView(line) {
+      const q = state.query;
+      const block = q && queryEditor ? blockFor(line) : null;
+      const collection = block ? collectionInScript(block.text, q.db) : null;
+      if (collection) openTool("documents", q.db.id, collection.id);
+    },
+    onShell(line) {
+      const q = state.query;
+      if (!q || !queryEditor) return;
+      const block = blockFor(line);
+      openTool("terminal", q.db.id, (block && collectionInScript(block.text, q.db))?.id ?? null);
+    },
+    onEscape: () => byId("query-run").focus(),
+    announce,
+    getContext: () => ({ collections: (state.query?.db.collections || []).map((item) => item.name), databases: (state.catalog || []).map((item) => item.name) }),
+    collectionOf: (text) => collectionInScript(text, state.query?.db),
+  };
+
+  function ensureQueryEditor() {
+    if (queryEditor) return Promise.resolve(queryEditor);
+    if (!queryEditorLoading) {
+      queryEditorLoading = QueryEditor.create(byId("query-editor"), queryHost).then((api) => {
+        queryEditor = api;
+        if (api.getValue() !== state.script) api.setValue(state.script);
+        return api;
+      });
+    }
+    return queryEditorLoading;
+  }
+
+  function focusQueryEditor() {
+    ensureQueryEditor().then((api) => {
+      if (state.workspaceView !== "query") return;
+      renderQuery();
+      api.layout();
+      api.focus();
+    });
+  }
+
+  function runQuery(mode, line = null) {
+    const q = state.query;
+    if (!checkSession() || !q || q.busy || state.phase === "refreshing") return;
+    if (!queryEditor) {
+      ensureQueryEditor().then(() => runQuery(mode, line));
+      return;
+    }
+    const full = queryEditor.getValue();
+    const blocks = QueryEditor.blocksOf(full).filter((block) => block.code);
+    let script = full;
+    let label = "all statements";
+    let problem = "";
+    if (full.length > maxScriptLength) problem = "Keep the script within 50,000 characters. Nothing was run.";
+    else if (!blocks.length) problem = "There is no code to run. Comments are ignored.";
+    else if (mode === "block") {
+      const block = blockFor(line ?? queryEditor.cursorLine());
+      if (block) { script = block.text; label = `lines ${block.start}-${block.end}`; }
+      else problem = "Place the cursor inside a statement, or use Run all.";
+    }
+    if (problem) {
+      q.error = problem;
+      renderQuery();
+      announce(problem);
+      return;
+    }
+    q.busy = true;
+    q.error = "";
+    q.tab = "result";
+    renderToolWorkspace();
+    runToolRead(() => {
+      const operation = state.toolOperation;
+      QueryRuntime.run(state.catalog, q.db.name, script, queryTimeout).then((response) => {
+        if (response.cancelled || operation !== state.toolOperation || state.query !== q || !checkSession()) return;
+        q.busy = false;
+        applyQueryResponse(q, response, label);
+        render();
+        announce(q.error || q.status);
+      });
+    }, (message) => {
+      q.busy = false;
+      q.error = message;
+    });
+  }
+
+  function applyQueryResponse(q, response, label) {
+    q.logs = response.logs || [];
+    q.elapsed = response.elapsed || 0;
+    if (response.changed) q.changed = true;
+    if (response.restarted) q.changed = false;
+    if (!response.ok) {
+      q.error = response.error;
+      q.status = `Run failed (${label}). The last successful result, if any, is still shown.`;
+      return;
+    }
+    const { result } = response;
+    q.error = "";
+    q.kind = result.kind;
+    q.page = 0;
+    q.rows = result.kind === "documents" ? result.documents : null;
+    q.value = result.kind === "value" ? result.value : undefined;
+    q.total = result.total || 0;
+    q.truncated = Boolean(result.truncated);
+    q.status = result.kind === "documents"
+      ? `${result.total} document${result.total === 1 ? "" : "s"} returned from ${label} in ${q.elapsed} ms${result.truncated ? `; showing the first ${result.documents.length}` : ""}. Only the last statement's result is displayed.`
+      : result.kind === "value" ? `Result from ${label} in ${q.elapsed} ms. Only the last statement's result is displayed.` : `Script completed (${label}) in ${q.elapsed} ms with no return value.`;
+  }
+
+  function renderQuery() {
+    const q = state.query;
+    if (!q) return;
+    const busy = q.busy || state.phase === "refreshing";
+    byId("query-context").textContent = `docdb-commerce-demo / ${q.db.name}`;
+    const select = byId("query-database");
+    if (select.options.length !== state.catalog.length) select.replaceChildren(...state.catalog.map((db) => new Option(db.name, String(db.id))));
+    select.value = String(q.db.id);
+    select.disabled = busy;
+    ["query-run", "query-run-all", "query-import"].forEach((id) => { byId(id).disabled = busy; });
+    byId("query-cancel").hidden = !q.busy;
+    byId("query-error").hidden = !q.error;
+    byId("query-error").textContent = q.error;
+    byId("query-loading").hidden = !q.busy;
+    byId("query-workspace").setAttribute("aria-busy", String(q.busy));
+    byId("query-editor-hint").textContent = `Ctrl+Enter / Cmd+Enter runs the current block (statements separated by blank lines); Ctrl+Shift+Enter runs the whole file. When several statements run, only the last result is displayed. Press Escape to leave the editor. Export saves the script text only, never results or connection details.${queryEditor?.fallback ? ` ${queryEditor.reason}` : ""}`;
+    byId("query-status").textContent = `${q.status}${q.changed ? " Simulated sample data was changed in memory; it resets when you leave this tool or the session ends." : ""}`;
+    const result = q.tab === "result";
+    byId("query-tab-result").setAttribute("aria-selected", String(result));
+    byId("query-tab-result").tabIndex = result ? 0 : -1;
+    byId("query-tab-console").setAttribute("aria-selected", String(!result));
+    byId("query-tab-console").tabIndex = result ? -1 : 0;
+    byId("query-result-panel").hidden = !result;
+    byId("query-console-panel").hidden = result;
+    byId("query-console").textContent = q.logs.length ? q.logs.map((entry) => `${entry.level === "log" ? "" : `[${entry.level}] `}${entry.text}`).join("\n") : "No console output for the last run. Use console.log(...) or print(...).";
+    const rows = q.kind === "documents" ? q.rows : null;
+    const pageRows = rows ? rows.slice(q.page * q.pageSize, (q.page + 1) * q.pageSize) : [];
+    const table = Boolean(rows && rows.length) && q.format === "table";
+    byId("query-controls").hidden = !rows || !rows.length;
+    byId("query-results").hidden = !table;
+    byId("query-json").hidden = !(rows && rows.length && q.format === "json") && q.kind !== "value";
+    if (table) {
+      const columns = [];
+      pageRows.forEach((row) => Object.keys(row).forEach((key) => { if (!columns.includes(key) && columns.length < 12) columns.push(key); }));
+      const cell = (value) => { const text = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value); return esc(text.length > 80 ? `${text.slice(0, 77)}...` : text); };
+      byId("query-results").innerHTML = `<table class="data-table document-table"><caption class="sr-only">Result of the last simulated run</caption><thead><tr>${columns.map((column) => `<th scope="col">${esc(column)}</th>`).join("")}</tr></thead><tbody>${pageRows.map((row) => `<tr>${columns.map((column) => `<td>${row[column] === undefined ? "" : cell(row[column])}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    } else byId("query-results").replaceChildren();
+    byId("query-json").textContent = q.kind === "value" ? JSON.stringify(q.value, null, 2) : rows && rows.length ? JSON.stringify(pageRows, null, 2) : "";
+    byId("query-page").textContent = rows ? `Page ${q.page + 1} of ${Math.max(1, Math.ceil(rows.length / q.pageSize))}` : "";
+    byId("query-previous").disabled = busy || q.page === 0;
+    byId("query-next").disabled = busy || !rows || (q.page + 1) * q.pageSize >= rows.length;
+    byId("query-page-size").value = String(q.pageSize);
+    byId("query-format").value = q.format;
+  }
+
   function renderToolWorkspace() {
     const terminalActive = state.workspaceView === "terminal";
+    byId("query-workspace").hidden = state.workspaceView !== "query";
+    if (state.query && state.workspaceView === "query") renderQuery();
     byId("terminal-toggle").setAttribute("aria-pressed", String(terminalActive));
     byId("terminal-toggle").disabled = !state.session || state.phase === "refreshing";
     byId("terminal-toggle").title = terminalActive ? "Return to the workspace" : "Open terminal for the current context";
@@ -562,6 +773,7 @@
     byId("connection-badge").className = `connection-badge ${state.stale ? "lost" : state.session ? "connected" : state.phase}`;
     byId("refresh").disabled = !state.session || busy;
     byId("cluster-terminal").disabled = !state.session || busy;
+    byId("query-playground").disabled = !state.session || busy;
     byId("refresh").querySelector("span").textContent = state.phase === "refreshing" ? "Refreshing..." : "Refresh";
     byId("connect").hidden = state.session || state.phase === "connecting";
     byId("disconnect").hidden = !state.session;
@@ -759,6 +971,101 @@
   byId("disconnect").addEventListener("click", () => invalidate("disconnected", "Disconnected. Demo session, database data, and connection inputs have been cleared."));
   byId("refresh").addEventListener("click", refresh);
   byId("cluster-terminal").addEventListener("click", () => openTool("terminal", null));
+  byId("query-playground").addEventListener("click", () => openTool("query", state.selection?.db ?? null, state.selection?.collection ?? null));
+  byId("query-back").addEventListener("click", () => closeTool());
+  byId("query-run").addEventListener("click", () => runQuery("block"));
+  byId("query-run-all").addEventListener("click", () => runQuery("all"));
+  byId("query-cancel").addEventListener("click", () => {
+    const q = state.query;
+    if (!checkSession() || !q) return;
+    cancelToolOperation();
+    q.error = "Run cancelled. The simulated runtime was stopped and its changes were reset.";
+    q.changed = false;
+    renderQuery();
+    byId("query-run").focus();
+    announce(q.error);
+  });
+  byId("query-database").addEventListener("change", () => {
+    const q = state.query;
+    const db = state.catalog?.find((item) => String(item.id) === byId("query-database").value);
+    if (!checkSession() || !q || q.busy || !db) return;
+    const untouched = state.script === state.scriptGenerated;
+    q.db = db;
+    state.selection = { db: db.id, collection: null };
+    state.expanded.add(db.id);
+    loadCollections(db.id);
+    if (untouched) setScript(starterScript(db.name, db.collections[0]?.name || "products"), true);
+    else queryEditor?.refreshLenses();
+    render();
+    announce(`Database changed to ${db.name}.`);
+  });
+  byId("query-import").addEventListener("click", () => byId("query-file").click());
+  byId("query-file").addEventListener("change", () => {
+    const file = byId("query-file").files[0];
+    byId("query-file").value = "";
+    const q = state.query;
+    if (!file || !q || !checkSession()) return;
+    const fail = (message) => { q.error = message; renderQuery(); announce(message); };
+    if (!/\.js$/i.test(file.name)) return fail("Choose a .js file. Nothing was imported.");
+    if (file.size > 100 * 1024) return fail("Choose a script smaller than 100 KB. Nothing was imported.");
+    file.text().then((text) => {
+      if (state.query !== q || !checkSession()) return;
+      if (text.includes("\u0000") || text.length > maxScriptLength) return fail("That file is not a plain-text script within 50,000 characters. Nothing was imported.");
+      setScript(text, false);
+      q.error = "";
+      q.status = `Imported ${file.name}. Nothing was run.`;
+      renderQuery();
+      announce(q.status);
+      focusQueryEditor();
+    });
+  });
+  byId("query-export").addEventListener("click", () => {
+    if (!checkSession() || !queryEditor) return;
+    const url = URL.createObjectURL(new Blob([queryEditor.getValue()], { type: "text/javascript" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "cluster-playground-query.js";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    announce("Script text exported as a .js file. Results and connection details are not included.");
+  });
+  const selectQueryTab = (tab, focus) => {
+    if (!state.query) return;
+    state.query.tab = tab;
+    renderQuery();
+    if (focus) byId(`query-tab-${tab}`).focus();
+  };
+  byId("query-tab-result").addEventListener("click", () => selectQueryTab("result"));
+  byId("query-tab-console").addEventListener("click", () => selectQueryTab("console"));
+  document.querySelector(".query-tabs").addEventListener("keydown", (event) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      selectQueryTab(state.query?.tab === "result" ? "console" : "result", true);
+    }
+  });
+  byId("query-previous").addEventListener("click", () => {
+    if (!checkSession() || !state.query || state.query.busy) return;
+    state.query.page = Math.max(0, state.query.page - 1);
+    renderQuery();
+  });
+  byId("query-next").addEventListener("click", () => {
+    if (!checkSession() || !state.query || state.query.busy || !state.query.rows) return;
+    state.query.page = Math.min(Math.ceil(state.query.rows.length / state.query.pageSize) - 1, state.query.page + 1);
+    renderQuery();
+  });
+  byId("query-page-size").addEventListener("change", () => {
+    if (!checkSession() || !state.query) return;
+    state.query.pageSize = Number(byId("query-page-size").value);
+    state.query.page = 0;
+    renderQuery();
+  });
+  byId("query-format").addEventListener("change", () => {
+    if (!checkSession() || !state.query) return;
+    state.query.format = byId("query-format").value;
+    renderQuery();
+  });
   byId("documents-form").addEventListener("submit", (event) => {
     event.preventDefault();
     findDocuments();
@@ -881,6 +1188,7 @@
     byId("username").value = "mongouser";
     byId("scenario").value = "success";
     byId("presentation").value = "obscured";
+    setScript("", false);
     render();
     announce("Demo reset. No database connection.");
   });

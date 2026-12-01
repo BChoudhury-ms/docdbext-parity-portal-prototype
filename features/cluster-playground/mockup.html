@@ -5,9 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta http-equiv="Cache-Control" content="no-store">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' file: 'unsafe-inline'; font-src 'self' file: data:; img-src 'self' file: data:; worker-src 'self' blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Cluster Playground | Azure DocumentDB UX prototype</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
+  <script src="vendor/monaco-editor/vs/loader.js" defer></script>
+  <script src="query-runtime.js" defer></script>
+  <script src="query-editor.js" defer></script>
   <script src="playground.js" defer></script>
 </head>
 <body>
@@ -21,6 +25,7 @@
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
     <symbol id="i-disconnect" viewBox="0 0 24 24"><path d="m4 4 16 16M8 8l-3 3a4 4 0 0 0 6 6l3-3M10 10l3-3a4 4 0 0 1 6 6l-2 2"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
     <symbol id="i-document" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5v5h5M8 12h8M8 16h6"/></symbol>
   </svg>
   <a class="skip-link" href="#blade-title">Skip to Cluster Playground</a>
@@ -63,6 +68,7 @@
         <div class="playground-commandbar" role="group" aria-label="Playground actions">
           <button id="refresh" class="command" disabled><svg class="icon"><use href="#i-refresh"/></svg><span>Refresh</span></button>
           <button id="cluster-terminal" class="command" disabled><svg class="icon"><use href="#i-play"/></svg>Cluster terminal</button>
+          <button id="query-playground" class="command" disabled><svg class="icon"><use href="#i-code"/></svg>Query Playground</button>
           <button id="connect" class="command" hidden><svg class="icon"><use href="#i-lock"/></svg>Connect</button>
           <button id="disconnect" class="command" hidden><svg class="icon"><use href="#i-disconnect"/></svg>Disconnect</button>
           <span class="connection-spacer"></span><span id="connection-badge" class="connection-badge" role="status"><span class="status-dot"></span><span id="connection-label">Not connected</span></span>
@@ -142,12 +148,53 @@
                 <div class="terminal-examples" role="group" aria-label="Sample command shortcuts"><span>Try:</span><button class="secondary-button" data-terminal-example="help">help</button><button class="secondary-button" data-terminal-example="databases">show dbs</button><button class="secondary-button" data-terminal-example="collections">show collections</button><button id="terminal-find-example" class="secondary-button" data-terminal-example="find">Find in current collection</button></div>
                 <p id="terminal-progress" class="tool-status" role="status"></p>
               </section>
+              <section id="query-workspace" class="workspace-content query-workspace" aria-labelledby="query-title" hidden>
+                <div class="tool-breadcrumb"><button id="query-back" class="text-button">Back to overview</button><span>/ Query Playground</span></div>
+                <div class="tool-heading"><div><h3 id="query-title">Query Playground</h3><p id="query-context"></p></div><span class="tool-tag">SIMULATED RUNTIME</span></div>
+                <p class="terminal-boundary">Write mongosh-style JavaScript. Scripts run in a restricted in-browser worker against simulated sample data, never a real database. Writes change only this session's in-memory copy. Never paste secrets into the script.</p>
+                <div class="query-toolbar" role="group" aria-label="Query Playground actions">
+                  <label class="query-database">Database<select id="query-database"></select></label>
+                  <button id="query-run" class="primary-button" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">Run block</button>
+                  <button id="query-run-all" class="secondary-button" type="button" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter">Run all</button>
+                  <button id="query-cancel" class="secondary-button" type="button" hidden>Cancel run</button>
+                  <span class="connection-spacer"></span>
+                  <button id="query-import" class="secondary-button" type="button">Import .js</button>
+                  <button id="query-export" class="secondary-button" type="button">Export .js</button>
+                  <input id="query-file" type="file" accept=".js,text/javascript" hidden tabindex="-1">
+                </div>
+                <div id="query-editor" class="query-editor" role="group" aria-label="Query Playground script editor" aria-describedby="query-editor-hint"></div>
+                <p id="query-editor-hint" class="tool-status">Ctrl+Enter / Cmd+Enter runs the current block (statements separated by blank lines); Ctrl+Shift+Enter runs the whole file. When several statements run, only the last result is displayed. Press Escape to leave the editor. Export saves the script text only, never results or connection details.</p>
+                <div id="query-error" class="message error" role="alert" hidden></div>
+                <div class="query-tabs" role="tablist" aria-label="Run output">
+                  <button id="query-tab-result" role="tab" type="button" aria-selected="true" aria-controls="query-result-panel">Result</button>
+                  <button id="query-tab-console" role="tab" type="button" aria-selected="false" aria-controls="query-console-panel" tabindex="-1">Console</button>
+                </div>
+                <div id="query-result-panel" role="tabpanel" aria-labelledby="query-tab-result">
+                  <div id="query-loading" class="workspace-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span>Running simulated script...</div>
+                  <p id="query-status" class="tool-status" role="status">No script has run yet.</p>
+                  <div id="query-controls" class="document-controls" hidden>
+                    <div class="page-controls" role="group" aria-label="Result pagination"><button id="query-previous" class="secondary-button" type="button">Previous</button><span id="query-page"></span><button id="query-next" class="secondary-button" type="button">Next</button></div>
+                    <label>Page size<select id="query-page-size"><option>10</option><option selected>25</option><option>50</option></select></label>
+                    <label>View<select id="query-format"><option value="table">Table</option><option value="json">JSON</option></select></label>
+                  </div>
+                  <div id="query-results" class="table-scroll"></div>
+                  <pre id="query-json" class="json-output" tabindex="0" aria-label="Result JSON" hidden></pre>
+                </div>
+                <div id="query-console-panel" role="tabpanel" aria-labelledby="query-tab-console" hidden>
+                  <pre id="query-console" class="json-output" tabindex="0" aria-label="Console output"></pre>
+                </div>
+                <details class="production-note"><summary>How this would connect to a real cluster (not built)</summary>
+                  <p>A browser cannot open a MongoDB connection. Production would send the username and password over HTTPS to an approved broker that creates a driver session held only in volatile memory for a bounded time, bound to this user, tenant and cluster. Scripts would be sent to that broker, evaluated with the mongosh engine over the Node driver (as the VS Code extension does) and returned as sanitized, size-limited results. The editor and result views here would stay the same; only the simulated worker is replaced.</p>
+                  <p>Production also needs TLS with certificate validation, private-network support, authorization and server-side timeouts for every run, cancellation, revocation on disconnect or expiry, curated errors, and a write warning or read-only mode because a real script can change data. The portal never stores or displays a password or connection string.</p>
+                </details>
+                <p class="workspace-footnote">Sample data: 75 generated documents per collection. The simulated engine covers common find, aggregate, update and delete operations, not the full MongoDB API. Cancelling or timing out stops the runtime and resets simulated changes.</p>
+              </section>
             </div>
           </div>
         </div>
-        <div class="playground-footer"><span id="updated-at">No database session</span><span>Sample data / read-only exploration</span></div>
+        <div class="playground-footer"><span id="updated-at">No database session</span><span>Sample data / simulated exploration</span></div>
       </section>
-      <p class="design-caption">Fluent UI v9-inspired native HTML controls, not Fluent React components. Terminal and document reads are simulations; real execution and writes remain out of scope.</p>
+      <p class="design-caption">Fluent UI v9-inspired native HTML controls, not Fluent React components. Terminal and document reads are simulations; the Query Playground runs scripts in a restricted worker against sample data only. Real database execution remains out of scope.</p>
       <details class="review-controls">
         <summary>Prototype controls <span>Connection states and layout comparison</span></summary>
         <div class="review-controls-body">
